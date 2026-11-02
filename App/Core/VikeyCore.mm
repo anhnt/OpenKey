@@ -1152,6 +1152,14 @@ extern "C" {
                                          fallbackKeyCode);
     }
 
+    // Clicks come through a listen-only tap whose run loop source is also in this mode, so a key can
+    // handle the clicks that came before it first: a click must still end the word typed before it.
+    static CFStringRef const kVikeyClickMode = CFSTR("VikeyClickMode");
+
+    static void HandlePendingClicks() {
+        while (CFRunLoopRunInMode(kVikeyClickMode, 0, true) == kCFRunLoopRunHandledSource) {}
+    }
+
     /**
      * MAIN HOOK entry, very important function.
      * MAIN Callback.
@@ -1171,6 +1179,7 @@ extern "C" {
         if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == CGEventSourceGetSourceStateID(myEventSource)) {
             return event;
         }
+        if (type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged) HandlePendingClicks();
         _proxy = proxy;
         ForgetPerKeyState();
 
@@ -1309,6 +1318,15 @@ extern "C" {
         
         return event;
     }
+
+    // Vikey never changes a click, so clicks get a listen-only tap: macOS passes them on without waiting.
+    // On the keyboard tap every click waited for Vikey's main thread, and the pointer moves after it waited too.
+    CGEventRef VikeyClickCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+        CGEventTapProxy keyProxy = _proxy;   // typed text is sent through the keyboard tap
+        VikeyEventCallback(proxy, type, event, refcon);
+        _proxy = keyProxy;
+        return event;
+    }
 }
 
 #pragma mark - Bridge
@@ -1366,7 +1384,24 @@ static void VKLanguageChanged(BOOL rememberForContext) {
 static BOOL _inited = NO;
 static CFMachPortRef _eventTap = NULL;
 static CFRunLoopSourceRef _runLoopSource = NULL;
+static CFMachPortRef _clickTap = NULL;
+static CFRunLoopSourceRef _clickSource = NULL;
 static NSTimer* _watchdog = nil;
+
+static void StopTap(CFMachPortRef* tap, CFRunLoopSourceRef* source) {
+    if (*source) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), *source, kCFRunLoopCommonModes);
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), *source, kVikeyClickMode);
+        CFRelease(*source);
+        *source = NULL;
+    }
+    if (*tap) {
+        CGEventTapEnable(*tap, false);
+        CFMachPortInvalidate(*tap);
+        CFRelease(*tap);
+        *tap = NULL;
+    }
+}
 
 + (BOOL)isAccessibilityTrusted {
     return AXIsProcessTrusted();
@@ -1380,36 +1415,37 @@ static NSTimer* _watchdog = nil;
 + (BOOL)start {
     if (_eventTap) return YES;
     if (!_inited) { VikeyInit(); _inited = YES; }
-    CGEventMask mask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) | (1 << kCGEventFlagsChanged) |
-                       (1 << kCGEventLeftMouseDown) | (1 << kCGEventRightMouseDown) | (1 << kCGEventOtherMouseDown);
+    CGEventMask clicks = (1 << kCGEventLeftMouseDown) | (1 << kCGEventRightMouseDown) | (1 << kCGEventOtherMouseDown);
+    _clickTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, clicks, VikeyClickCallback, NULL);
+    if (_clickTap) {
+        _clickSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, _clickTap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), _clickSource, kCFRunLoopCommonModes);
+        CFRunLoopAddSource(CFRunLoopGetMain(), _clickSource, kVikeyClickMode);
+        CGEventTapEnable(_clickTap, true);
+    }
+    // no listen-only tap (macOS refused it): clicks go through the keyboard tap, as before
+    CGEventMask mask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) | (1 << kCGEventFlagsChanged) | (_clickTap ? 0 : clicks);
     _eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, VikeyEventCallback, NULL);
-    if (!_eventTap) return NO;
+    if (!_eventTap) { [self stop]; return NO; }
     _runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, _eventTap, 0);
     CFRunLoopAddSource(CFRunLoopGetMain(), _runLoopSource, kCFRunLoopCommonModes);
     CGEventTapEnable(_eventTap, true);
-    // Safety net: if macOS ever leaves the tap off (missed disable event, dead port), bring it back within 2 s.
+    // Safety net: if macOS ever leaves a tap off (missed disable event, dead port), bring it back within 2 s.
     if (!_watchdog) {
         _watchdog = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer* t) {
             if (!_eventTap) return;
-            if (!CFMachPortIsValid(_eventTap)) { [VikeyCore stop]; [VikeyCore start]; [VikeyCore resetTyping]; return; }
-            if (!CGEventTapIsEnabled(_eventTap)) [VikeyCore reenableEventTap];
+            if (!CFMachPortIsValid(_eventTap) || (_clickTap && !CFMachPortIsValid(_clickTap))) {
+                [VikeyCore stop]; [VikeyCore start]; [VikeyCore resetTyping]; return;
+            }
+            if (!CGEventTapIsEnabled(_eventTap) || (_clickTap && !CGEventTapIsEnabled(_clickTap))) [VikeyCore reenableEventTap];
         }];
     }
     return YES;
 }
 
 + (void)stop {
-    if (_runLoopSource) {
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), _runLoopSource, kCFRunLoopCommonModes);
-        CFRelease(_runLoopSource);
-        _runLoopSource = NULL;
-    }
-    if (_eventTap) {
-        CGEventTapEnable(_eventTap, false);
-        CFMachPortInvalidate(_eventTap);
-        CFRelease(_eventTap);
-        _eventTap = NULL;
-    }
+    StopTap(&_eventTap, &_runLoopSource);
+    StopTap(&_clickTap, &_clickSource);
 }
 
 + (BOOL)isRunning { return _eventTap != NULL; }
@@ -1417,6 +1453,7 @@ static NSTimer* _watchdog = nil;
 + (void)reenableEventTap {
     if (!_eventTap) return;
     CGEventTapEnable(_eventTap, true);
+    if (_clickTap) CGEventTapEnable(_clickTap, true);
     [self resetTyping];   // keys typed while the tap was off reached the app unseen: the word on screen isn't the engine's
 }
 

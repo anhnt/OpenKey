@@ -5,6 +5,14 @@ Each entry records what was asked, what was decided, and its status. Newest firs
 
 Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built yet), **Rejected**.
 
+## 59. The pointer freezes and jumps while Vikey runs
+
+**Status:** Agreed (2026-11-02): a bug fix, branch fix/click-listen-only-tap.
+
+**Problem.** On a Mac short of memory (swap almost full) the pointer froze, then jumped, with a Bluetooth mouse and with a Bolt receiver alike. With Vikey quit it moved smoothly. The event tap took clicks as well as keys, and held each one until Vikey's main thread answered; macOS's tap statistics showed seconds. macOS keeps events in order, so the pointer moves after a held click waited too.
+
+**Fix.** Clicks get their own listen-only tap: macOS passes them on without waiting, and Vikey still sees each one. Vikey never changed or swallowed a click, so nothing is lost. A key first handles the clicks that came before it (their run loop source is also in a private mode the key callback runs), so a click still ends the word typed before it. If macOS refuses the listen-only tap, clicks stay on the keyboard tap as before.
+
 ## 58. "docs" in Vietnamese mode is English
 
 **Status:** Shipped 2026-11-02 (bug from an X user, via Tony).
