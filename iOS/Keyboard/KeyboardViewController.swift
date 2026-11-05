@@ -92,9 +92,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             keyboard.topAnchor.constraint(equalTo: view.topAnchor),
             keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-        let h = view.heightAnchor.constraint(equalToConstant: KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact))
-        // 999, and the input view sizes itself from it: at .defaultHigh iOS showed its own, much taller height for a
-        // frame before ours (Tony, builds 40-45; before 40 a slow main-thread check at appear happened to hide it)
+        // The height must CHANGE in viewWillAppear: when the constant is already right before the keyboard appears,
+        // iOS first shows it at an in-between height (a frame of a tall, empty keyboard, Tony, builds 40-49; it
+        // happened whenever the keyboard's process was reused, so on most opens and when swiping between apps).
+        // So it starts 1 pt off here and after every disappearance, and loadSettings() sets the real height.
+        let h = view.heightAnchor.constraint(equalToConstant: KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact) - 1)
+        // 999, and the input view sizes itself from it
         h.priority = UILayoutPriority(999)
         h.isActive = true
         heightConstraint = h
@@ -140,6 +143,12 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         }
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        heightConstraint?.constant -= 1   // the next viewWillAppear must change it (see viewDidLoad)
+        hasAppeared = false
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         stallWatch?.invalidate(); stallWatch = nil
         keyboard.feedback.stop()
@@ -156,8 +165,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         let browsingEmoji = emojiView.map { !$0.isHidden && !$0.searching } ?? false
-        heightConstraint?.constant = KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact)
-            + (browsingEmoji ? EmojiKeyboardView.extraHeight : 0)
+        if hasAppeared {   // before it appears, viewWillAppear sets the height (see viewDidLoad)
+            heightConstraint?.constant = KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact)
+                + (browsingEmoji ? EmojiKeyboardView.extraHeight : 0)
+        }
         keyboard?.setNeedsLayout()
         if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { refresh() }
     }
@@ -171,6 +182,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         setContentVisible(abs(view.bounds.height - h) <= 2)
     }
     private var comingUp = false
+    private var hasAppeared = false
     private func setContentVisible(_ on: Bool) {
         let alpha: CGFloat = on ? 1 : 0
         if keyboard.alpha != alpha { keyboard.alpha = alpha }
@@ -239,6 +251,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         lastContext = proxy.documentContextBeforeInput
         lastAfter = proxy.documentContextAfterInput ?? ""
         recentContexts = []   // the last field's states mean nothing here
+        lastCorrection = nil; keepWord = nil   // nor its auto-correct: Backspace here deletes, it doesn't undo an old fix
         clearWord()
         updateAutoShift(lastContext ?? "")
     }
@@ -284,7 +297,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keyboard.animatesLanguage = true
+        hasAppeared = true
         comingUp = false; setContentVisible(true)
+        keyboard.playMarkIntro()
         readSelection()   // opened onto text that's already selected
     }
 
@@ -366,7 +381,9 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             clearWord()
             for ch in c { type(String(ch)) }
         case .char(let c):
-            if snapsBack(c) { backspace() }   // "this ." → "this." like the system keyboard (Tony)
+            if snapsBack(c) {   // "this ." → "this." like the system keyboard (Tony); our own delete, so not a Backspace undo of an auto switch
+                proxy.deleteBackward(); driver.resetContext(); afterEdit(deleted: 1, inserted: "")
+            }
             if c == "-", (lastContext ?? "").hasSuffix("-"), !(lastContext ?? "").hasSuffix("--"),
                (proxy.smartDashesType ?? .default) != .no {   // smart dashes: "--" → "—"
                 backspace(); clearWord(); type("—"); break
@@ -469,7 +486,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         }
         type(" ")
         lastSpace = now
-        if keyboard.layer_ != .letters { keyboard.layer_ = .letters }
+        if keyboard.layer_ != .letters {   // space on 123 goes back to ABC: with the capital after ". " (Tony: "this. build")
+            keyboard.layer_ = .letters
+            updateAutoShift(lastContext ?? "")
+        }
     }
 
     private func type(_ s: String) {
@@ -726,9 +746,10 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
 
     /// Capital letter at the start of a sentence, like the system keyboard.
     /// Punctuation typed right after a space goes back onto the word: "this ." → "this.", "hello "" → "hello"".
-    /// Quotes and brackets only when they close one that is open in this paragraph.
+    /// Quotes and brackets only when they close one that is open in this paragraph. Not : or ; (Tony): they start
+    /// emoticons, "haha :)" must not become "haha:)", and "Hello : " stays as typed.
     private func snapsBack(_ c: String) -> Bool {
-        guard ".,?!:;)\"".contains(c), let before = lastContext, before.hasSuffix(" ") else { return false }
+        guard ".,?!)\"".contains(c), let before = lastContext, before.hasSuffix(" ") else { return false }
         let prev = before.dropLast().last
         guard let p = prev, p != " ", p != "\n" else { return false }
         let para = before.split(separator: "\n", omittingEmptySubsequences: false).last ?? ""

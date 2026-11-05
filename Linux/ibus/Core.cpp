@@ -38,7 +38,7 @@ static AutoFixUndo _autoFixUndo = {};
 static Uint32 _undoneKeys[MAX_BUFF]; static int _undoneCount = 0;
 static int vEmojiHotkey = 0;   // the emoji picker's hotkey (0 = off)
 static void StartEnglishWord(bool valid) { _enCount = 0; _enValid = valid; _enAfterShortcut = false; }
-static void ResetEnglishWord(bool valid) { _enAfterDouble = false; _undoneCount = 0; StartEnglishWord(valid); _enPrevN = 0; vAutoSwitchForget(); }
+static void ResetEnglishWord(bool valid) { _enAfterDouble = false; _undoneCount = 0; StartEnglishWord(valid); _enPrevN = 0; _enNavOffset = 0; vAutoSwitchForget(); }   // also the D51 round trip: after a click or a switch → must not bring the old word back
 
 // ---- Typing log --------------------------------------------------------------------------------
 int vTypingLogKeys = 1, vTypingLogEnabled = 0;
@@ -179,7 +179,7 @@ static void sendEngineChars() {
     for (int k = pData->newCharCount - 1; k >= 0 && (int)text.size() < MAX_BUFF; k--) { Uint32 c = pData->charData[k]; text += (c & CHAR_CODE_MASK) ? (char32_t)(c & 0xFFFF) : (char32_t)keyCodeToCharacter(c); }
     bool sendControlKey = false;
     if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
-        Uint16 ch = keyCodeToCharacter(_keycode | ((_flag & F_CAPS) || (_flag & F_SHIFT) ? CAPS_MASK : 0));
+        Uint16 ch = keyCodeToCharacter(_keycode | ((_flag & F_SHIFT) || ((_flag & F_CAPS) && IsLetterKey(_keycode)) ? CAPS_MASK : 0));   // Caps Lock shifts letters only ("NAS," gave "NAS<")
         if (ch != 0) text += (char32_t)ch; else sendControlKey = true;
     }
     if (pData->code == vRestoreAndStartNewSession) startNewSession();
@@ -221,7 +221,7 @@ static void RememberAutoFix(int correctedCount) {
     _autoFixUndo.active = false;
     if (vAutoSwitchUndoCount <= 0 || correctedCount <= 0) return;
     for (int x = 0; x < vAutoSwitchUndoCount; x++) if ((vAutoSwitchUndoData[x] & 0xFFFF) == KEY_SPACE && !(vAutoSwitchUndoData[x] & CHAR_CODE_MASK)) return;
-    Uint16 breakChar = keyCodeToCharacter(_keycode | ((_flag & F_CAPS) || (_flag & F_SHIFT) ? CAPS_MASK : 0));
+    Uint16 breakChar = keyCodeToCharacter(_keycode | ((_flag & F_SHIFT) || ((_flag & F_CAPS) && IsLetterKey(_keycode)) ? CAPS_MASK : 0));   // Caps Lock shifts letters only (Space + CAPS_MASK is 0)
     if (breakChar == 0) return;
     int n = 0; for (int x = 0; x < vAutoSwitchUndoCount && n < MAX_BUFF; x++) { char32_t c = CharacterOf(vAutoSwitchUndoData[x]); if (c == 0) return; _autoFixUndo.text[n++] = c; }
     _autoFixUndo.textCount = n;

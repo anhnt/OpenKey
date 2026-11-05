@@ -20,9 +20,34 @@ struct MainView: View {
     @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var browserDenied = false
     @State private var excluded = ExcludedApps.all
+    @State private var lastContentHeight: CGFloat = 0
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
+        // taller than the screen (a long list of excluded apps): the window stops at its edge (HostedWindow) and this scrolls (#51)
+        ViewThatFits(in: .vertical) {
+            page
+            ScrollView { page }
+        }
+        .onPreferenceChange(ContentHeightPreferenceKey.self) { newHeight in
+            guard newHeight > 0, abs(newHeight - lastContentHeight) > 1 else { return }
+            lastContentHeight = newHeight
+            DispatchQueue.main.async {
+                guard abs(newHeight - lastContentHeight) <= 1 else { return }
+                Windows.main.fitToContent(height: newHeight)
+            }
+        }
+        .alert("Vikey chưa được phép đọc địa chỉ trang web", isPresented: $browserDenied) {
+            Button("Mở Cài đặt hệ thống") {
+                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
+            }
+            Button("Để sau", role: .cancel) {}
+        } message: {
+            Text("Vào Quyền riêng tư & Bảo mật › Tự động hoá, bật trình duyệt của bạn dưới Vikey, rồi bật lại tuỳ chọn này.")
+        }
+    }
+
+    private var page: some View {
         VStack(spacing: 0) {
             header
             tabBar
@@ -41,16 +66,13 @@ struct MainView: View {
             .scrollDisabled(true)
             .padding(.bottom, 8)
         }
-        .frame(width: 460)
+        .frame(maxWidth: 460)   // an always-shown scroller (System Settings) takes its width from the page, not past the window's edge
         .fixedSize(horizontal: false, vertical: true)
-        .alert("Vikey chưa được phép đọc địa chỉ trang web", isPresented: $browserDenied) {
-            Button("Mở Cài đặt hệ thống") {
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")!)
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(key: ContentHeightPreferenceKey.self, value: geo.size.height)
             }
-            Button("Để sau", role: .cancel) {}
-        } message: {
-            Text("Vào Quyền riêng tư & Bảo mật › Tự động hoá, bật trình duyệt của bạn dưới Vikey, rồi bật lại tuỳ chọn này.")
-        }
+        )
     }
 
     // MARK: tabs
@@ -62,7 +84,6 @@ struct MainView: View {
 
     private func select(_ id: String) {
         tab = id
-        DispatchQueue.main.async { Windows.main.fitToContent() }   // the window takes the height of the tab
     }
 
     private var tabBar: some View {
@@ -91,7 +112,10 @@ struct MainView: View {
 
     @ViewBuilder private var hotkeyRows: some View {
                 LabeledContent {
-                    HotkeyRecorder(raw: Binding(get: { hotkeyRaw }, set: { hotkeyRaw = $0; Preferences.apply() }))
+                    HotkeyRecorder(raw: Binding(get: { hotkeyRaw }, set: { k in
+                        guard emojiOn == 0 || !Hotkey.sameKeys(k, emojiKey) else { return }   // already the emoji picker's (only while it's on)
+                        hotkeyRaw = k; Preferences.apply()
+                    }))
                 } label: {
                     Tip("Phím chuyển Anh/Việt", "Bấm tổ hợp phím này để chuyển giữa tiếng Việt và tiếng Anh. Bấm vào ô để đặt phím khác.")
                 }
@@ -143,13 +167,16 @@ struct MainView: View {
                 }
     }
     @ViewBuilder private var emojiRows: some View {
-                Toggle(isOn: Binding(get: { emojiOn != 0 }, set: { emojiOn = $0 ? 1 : 0; Preferences.apply() })) {
+                Toggle(isOn: Binding(get: { emojiOn != 0 }, set: { on in
+                    if on && Hotkey.sameKeys(emojiKey, hotkeyRaw) { emojiKey = 0 }   // a collision left from before: record it again
+                    emojiOn = on ? 1 : 0; Preferences.apply()
+                })) {
                     Tip("Bảng emoji", "Bấm phím tắt để mở bảng emoji ở giữa màn hình. Tìm bằng tiếng Việt hoặc tiếng Anh, gõ Telex vẫn tìm được: \"ngựa\", \"horse\" đều ra 🐴. Enter để chèn, Esc để đóng.")
                 }
                 if emojiOn != 0 {
                     LabeledContent {
                         HotkeyRecorder(raw: Binding(get: { emojiKey }, set: { k in
-                            guard k != hotkeyRaw & ~0x8000 else { return }   // already the Vietnamese/English switch
+                            guard !Hotkey.sameKeys(k, hotkeyRaw) else { return }   // already the Vietnamese/English switch
                             emojiKey = k & ~0x8000; Preferences.apply()
                         }), allowModifiersOnly: false, autoStart: emojiKey == 0)
                     } label: {
@@ -271,4 +298,12 @@ struct Tip: View {
 /// Binds an Int (0/1) preference used by the C core to a Toggle, applying it on change.
 func flag(_ value: Binding<Int>) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != 0 }, set: { value.wrappedValue = $0 ? 1 : 0; Preferences.apply() })
+}
+
+/// Reports the natural layout height of MainView's content to HostedWindow.
+private struct ContentHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
 }

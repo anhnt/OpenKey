@@ -60,7 +60,10 @@ final class LanguageKeyProposalTests: XCTestCase {
             let img = UIGraphicsImageRenderer(bounds: kb.bounds).image { ctx in kb.layer.render(in: ctx.cgContext) }
             try? img.pngData()?.write(to: URL(fileURLWithPath: "/tmp/claude-501/layouts/pill_\(lang).png"))
             let caps = kb.subviews.compactMap { $0 as? KeyCap }
-            XCTAssertTrue(caps.contains { $0.frame.minY < 40 && ($0.label.attributedText?.string == lang) }, "the pill sits in the strip's corner")
+            // the language key stays in the corner (it takes the taps); the corner element draws VI/EN over it
+            XCTAssertTrue(caps.contains { $0.frame.minY < 40 && $0.frame.minX < 20 }, "the pill sits in the strip's corner")
+            XCTAssertFalse(kb.mark.isHidden)
+            XCTAssertEqual(kb.mark.vietnamese, lang == "VI")
         }
         KeyboardView.barOn = false
         let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: 402, height: KeyboardView.keyboardHeight(compactHeight: false)))
@@ -112,5 +115,42 @@ final class StripBrandTests: XCTestCase {
                 try? img.pngData()?.write(to: URL(fileURLWithPath: "/tmp/claude-501/layouts/brand_\(name)_\(dark ? "dark" : "light").png"))
             }
         }
+    }
+}
+
+/// The corner mark's opening plays at most once every 10 minutes (Tony).
+final class MarkIntroThrottleTests: XCTestCase {
+    func testIntroAtMostEveryTenMinutes() {
+        KeyboardView.barOn = true; KeyboardView.langStyle = 1
+        let key = "markIntroLast"
+        UserDefaults.standard.removeObject(forKey: key)
+        let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: 402, height: KeyboardView.keyboardHeight(compactHeight: false)))
+        kb.layoutIfNeeded()
+        kb.playMarkIntro()
+        let first = UserDefaults.standard.double(forKey: key)
+        XCTAssertGreaterThan(first, 0, "the first opening plays")
+        kb.playMarkIntro()
+        XCTAssertEqual(UserDefaults.standard.double(forKey: key), first, "a second opening right after does not")
+        UserDefaults.standard.set(first - 601, forKey: key)
+        kb.playMarkIntro()
+        XCTAssertGreaterThan(UserDefaults.standard.double(forKey: key), first - 601, "after 10 minutes it plays again")
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+}
+
+/// The key under the corner element never shows, even when the strip came on after the keyboard was built
+/// (Tony, build 51: a key-coloured square behind the pill in dark mode).
+final class CornerKeyInvisibleTests: XCTestCase {
+    func testLanguageKeyClearAfterStripTurnsOn() {
+        KeyboardView.barOn = false; KeyboardView.langStyle = 1
+        let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: 402, height: KeyboardView.keyboardHeight(compactHeight: false)))
+        kb.dark = true
+        kb.layoutIfNeeded()
+        KeyboardView.barOn = true
+        kb.setNeedsLayout(); kb.layoutIfNeeded()
+        let cap = kb.subviews.compactMap { $0 as? KeyCap }.first { $0.frame.minY < 40 && $0.frame.minX < 20 }
+        XCTAssertNotNil(cap)
+        XCTAssertEqual(cap?.backgroundColor, .clear)
+        XCTAssertEqual(cap?.normalColor, .clear)
     }
 }

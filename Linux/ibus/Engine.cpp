@@ -18,6 +18,7 @@
 #include "Prefs.h"
 #include "Crash.h"
 #include "KeyMap.h"
+#include "Surrounding.h"
 #ifdef VIKEY_HAVE_X11
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -51,6 +52,8 @@ static std::string utf8(const std::u32string& w) { std::string o; for (char32_t 
 // Which one: an app that supports it sends its surrounding text (set_surrounding_text) after it gets the focus;
 // one that never does uses pre-edit.
 static bool _surroundingSeen = false;      // the focused app has sent its surrounding text since focus_in
+static int _reportedCursor = -1;           // where it last said the cursor is (-1: not since focus_in)
+static const bool _clampDeletes = surroundingClampNeeded(getenv("XDG_SESSION_TYPE"), getenv("XDG_CURRENT_DESKTOP"));   // GNOME Wayland (#32)
 static std::u32string _pre;                // pre-edit text not committed yet
 static bool preeditMode() {
     if (!_active || !(_active->caps & IBUS_CAP_PREEDIT_TEXT)) return false;
@@ -66,7 +69,7 @@ static void showPre() {
 static void commitRaw(const std::u32string& t) { if (_active && !t.empty()) ibus_engine_commit_text(IBUS_ENGINE(_active), ibus_text_new_from_string(utf8(t).c_str())); }
 static void flushPre() {
     if (_pre.empty()) return;
-    std::u32string t = _pre; _pre.clear(); showPre(); commitRaw(t);
+    std::u32string t = _pre; _pre.clear(); commitRaw(t); showPre();   // commit, then clear: IBus Wayland sends each as its own update, and Chromium keeps a pre-edit cleared before the commit, so the text came twice (#35)
 }
 static void trimPre() {   // commit all but the last two words and the current one
     int seps = 0; size_t cut = std::u32string::npos;
@@ -80,7 +83,7 @@ static void outBackspaces(int n) {
         int k = std::min<int>(n, (int)_pre.size()); _pre.erase(_pre.size() - k); n -= k; showPre();
         if (n <= 0) return;   // more than the pre-edit holds: the app has to delete committed text (rare; best effort below)
     }
-    if (_active->caps & IBUS_CAP_SURROUNDING_TEXT) ibus_engine_delete_surrounding_text(IBUS_ENGINE(_active), -n, n);
+    if (_active->caps & IBUS_CAP_SURROUNDING_TEXT) { if (_clampDeletes) n = surroundingDeleteCount(n, _reportedCursor); if (n > 0) ibus_engine_delete_surrounding_text(IBUS_ENGINE(_active), -n, n); }   // the app's last report, not IBus's copy: that one drops by our deletes, skips our commits and outlives focus_in
     else for (int i = 0; i < n; i++) { ibus_engine_forward_key_event(IBUS_ENGINE(_active), IBUS_KEY_BackSpace, 14, 0); ibus_engine_forward_key_event(IBUS_ENGINE(_active), IBUS_KEY_BackSpace, 14, IBUS_RELEASE_MASK); }
 }
 static void outText(const std::u32string& t) {
@@ -90,12 +93,12 @@ static void outText(const std::u32string& t) {
 }
 // the key being handled: a restore re-sends the key itself, not the engine's stand-in for it (Home, End, Delete,
 // Page Up/Down are KEY_ESC to the engine: re-sending Escape left the cursor where it was)
-static guint _keyval = 0, _keyHw = 0;
+static guint _keyval = 0, _keyHw = 0, _keyState = 0;
 static void outControlKey(Uint16 key, bool shift) {
     if (!_active) return;
     flushPre();
     guint ks = _keyval ? _keyval : keysymOf(key), hw = _keyval ? _keyHw : 0; if (!ks) return;
-    guint st = shift ? IBUS_SHIFT_MASK : 0;
+    guint st = _keyval ? _keyState & (IBUS_SHIFT_MASK | IBUS_LOCK_MASK | IBUS_CONTROL_MASK | IBUS_MOD1_MASK | IBUS_SUPER_MASK) : (shift ? IBUS_SHIFT_MASK : 0);   // the key's own modifiers: Ctrl+Enter stays Ctrl+Enter
     ibus_engine_forward_key_event(IBUS_ENGINE(_active), ks, hw, st); ibus_engine_forward_key_event(IBUS_ENGINE(_active), ks, hw, st | IBUS_RELEASE_MASK);
 }
 // The switch sound (Tony picked "sparkle"): two tiny notes, rising into Vietnamese, falling into English. The same
@@ -228,7 +231,7 @@ static gboolean vikey_process_key_event(IBusEngine* engine, guint keyval, guint 
     // join the word before it ("a", KP_Add, "a" gave "aâ"); F-keys and media keys don't
     if (m.key == KEY_EMPTY) { flushPre(); if (g_unichar_isprint(ibus_keyval_to_unicode(keyval))) core::click(); return FALSE; }
     unsigned flags = flagsOf(state);
-    _keyval = keyval; _keyHw = keycode;
+    _keyval = keyval; _keyHw = keycode; _keyState = state;
     bool consumed = core::keyDown(m.key, m.shift || (flags & core::F_SHIFT), flags);
     _keyval = _keyHw = 0;
     updateLangProp(e);
@@ -244,7 +247,7 @@ static gboolean vikey_process_key_event(IBusEngine* engine, guint keyval, guint 
     return consumed ? TRUE : FALSE;
 }
 static void vikey_focus_in(IBusEngine* engine) {
-    VikeyEngine* e = (VikeyEngine*)engine; _active = e; _surroundingSeen = false; _pre.clear();
+    VikeyEngine* e = (VikeyEngine*)engine; _active = e; _surroundingSeen = false; _reportedCursor = -1; _pre.clear();
     ibus_engine_get_surrounding_text(engine, nullptr, nullptr, nullptr);   // asks this field to send its text (apps that can, do)
     ibus_engine_register_properties(engine, e->props);
     e->shown = 0;   // the panel took the list again: send everything once
@@ -261,6 +264,7 @@ static void vikey_disable(IBusEngine* engine) { ((VikeyEngine*)engine)->enabled 
 static void vikey_set_capabilities(IBusEngine* engine, guint caps) { ((VikeyEngine*)engine)->caps = caps; }
 static void vikey_set_surrounding_text(IBusEngine* engine, IBusText* text, guint cursor, guint anchor) {
     if ((VikeyEngine*)engine == _active && !_surroundingSeen) { flushPre(); _surroundingSeen = true; }   // the app reports its text: direct mode from now on
+    if ((VikeyEngine*)engine == _active) _reportedCursor = (int)cursor;
     if (_parentClass && _parentClass->set_surrounding_text) _parentClass->set_surrounding_text(engine, text, cursor, anchor);
 }
 static void vikey_property_activate(IBusEngine* engine, const gchar* name, guint state) {
