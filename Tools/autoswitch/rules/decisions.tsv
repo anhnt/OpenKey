@@ -30,3 +30,4 @@ D46	none	decided not to build
 D54	open	Linux pre-edit in apps that never report the surrounding text: needs a live Linux test
 D55	none	packaging (Arch Linux)
 D59	test	iOS/Tests/KeyboardSystemParityTests.swift::testColonAndSemicolonStay
+D61	none	Mac event tap plumbing (clicks on a listen-only tap), no engine behavior
