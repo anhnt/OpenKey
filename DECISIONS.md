@@ -5,7 +5,7 @@ Each entry records what was asked, what was decided, and its status. Newest firs
 
 Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built yet), **Rejected**.
 
-## 61. The pointer freezes and jumps while Vikey runs
+## 62. The pointer freezes and jumps while Vikey runs
 
 **Status:** Agreed (2026-11-02): a bug fix, branch fix/click-listen-only-tap.
 
@@ -13,9 +13,27 @@ Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built
 
 **Fix.** Clicks get their own listen-only tap: macOS passes them on without waiting, and Vikey still sees each one. Vikey never changed or swallowed a click, so nothing is lost. A key first handles the clicks that came before it (their run loop source is also in a private mode the key callback runs), so a click still ends the word typed before it. If macOS refuses the listen-only tap, clicks stay on the keyboard tap as before.
 
+## 61. Backspace after a fixed word: the first takes the space, the second undoes
+
+**Status:** Shipped in 1.0.33 (Mac), 2026-11-12. Tony approved it (a user's report, via Tony). Live test on the Mac app: 26/26.
+
+**Problem.** A user typed a Vietnamese word in English mode ("dduowcj"), pressed Space, and auto switch made it "được". He then saw it needed a comma and pressed Backspace to take the space back. Backspace right after a fix is the undo (D32), so the word went back to "dduowcj". The same happens the other way: "Sapa " ⌫ gave "Sâp". The realistic typing simulator never saw this, because it never modelled the Backspace undo.
+
+**Fix.** Two steps, on Mac, Windows, Linux, iPhone and Android:
+- The first Backspace right after a fix takes only the break key (the space, or the , . that ended the word). The fixed word stays. "được " ⌫ "," gives "được,".
+- A second Backspace right after it undoes the fix, as one Backspace did before: the typed keys and the language come back, and typing on works as in D32.
+- Any other key, a click or a switch in between ends the chance to undo.
+- Cost: undoing a wrong fix takes ⌫⌫ instead of ⌫.
+
+**Simulator.** `sim.cpp` now models the Backspace undo like `VikeyCore.mm` (the undo, the word kept as typed after it, a click ending it). `SIM_UNDO_ONE_STEP=1` gives the old one-step undo. `rtsim.cpp` has a new slip, late-punct: for 30% of the words that end with , . ? ! ; : the person types Space first, then Backspace, then the mark.
+
+**Result.** Late-punct slips that needed fixing by hand (chat x3 seeds + synthetic): 269/3502 with the one-step undo, 12/3502 with the two-step undo. The same words with the mark typed straight away: 12/3502, so the Backspace costs nothing now. Every other slip kind, the lazy-typer metrics and the goldens are unchanged. `driver/undo_test` has the new cases; Windows/Android and Linux live cases updated.
+
+**Still open.** Backspace into a fixed word to edit its last letter ("được " ⌫⌫ to change "ợ") reaches the undo on the second Backspace and puts the typed keys back. The simulator counts this: back-into-word 422/6606 with the one-step undo (on the first Backspace), 425/6606 with the two-step undo (on the second). Before the undo was modelled the simulator showed 1/6606. Fixing it needs a different undo gesture; Tony's call.
+
 ## 60. English word forms the list is missing: "resets" stays "resets"
 
-**Status:** Built 2026-11-08, not in a release yet (Tony's report).
+**Status:** Shipped in 1.0.32 (Mac), 2026-11-08 (Tony's report).
 
 **Problem.** On the Mac, "this get resets " gave "this get rêts ". The English list comes from subtitles: it has "reset" but not "resets". So in English mode the keys weren't English, and their Telex replay "rêts" has the same lookup key as the real word "rết" (the trailing s reads as the sắc tone), so the word was converted. In Vietnamese mode the doubled s gave "reets" (D19: the dictionary decides at the end, and "resets" wasn't in it).
 
