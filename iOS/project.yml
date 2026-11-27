@@ -9,8 +9,8 @@ settings:
     DEVELOPMENT_TEAM: 3H6967F79Y
     SWIFT_VERSION: "5.10"
     CLANG_CXX_LANGUAGE_STANDARD: c++17
-    MARKETING_VERSION: "1.0.4"
-    CURRENT_PROJECT_VERSION: "57"
+    MARKETING_VERSION: "1.0.5"
+    CURRENT_PROJECT_VERSION: "67"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     DEVELOPMENT_LANGUAGE: en
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
@@ -114,10 +114,33 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: Keyboard/Keyboard-Bridging-Header.h
         HEADER_SEARCH_PATHS: ["$(SRCROOT)/../Engine", "$(SRCROOT)/../Engine/platforms", "$(SRCROOT)/Shared"]
         GENERATE_INFOPLIST_FILE: YES
+  # The keyboard's memory budget (MemoryTests/KeyboardMemoryTests.swift): a bundle of its own, so its process holds
+  # nothing from the other tests.
+  VikeyMemoryTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MemoryTests
+      - path: Keyboard
+        excludes: ["Info.plist", "*.entitlements"]
+      - path: Shared
+      - path: ../App/Model/EmojiSearch.swift
+      - path: ../App/Resources/Emoji.json
+      - path: ../Engine
+        excludes:
+          - "*.inc"
+          - "platforms/win32.h"
+          - "platforms/linux.h"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.devuap.vikey.ios.memorytests
+        SWIFT_OBJC_BRIDGING_HEADER: Keyboard/Keyboard-Bridging-Header.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../Engine", "$(SRCROOT)/../Engine/platforms", "$(SRCROOT)/Shared"]
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   Vikey:
     build:
       targets:
         Vikey: all
     test:
-      targets: [VikeyTests]
+      targets: [VikeyTests, VikeyMemoryTests]
