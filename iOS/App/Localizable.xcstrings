@@ -1210,6 +1210,86 @@
           }
         }
       }
+    },
+    "Nhật ký khởi động bàn phím": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keyboard launch log"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhật ký khởi động bàn phím"
+          }
+        }
+      }
+    },
+    "Chưa có gì. Bật Truy cập đầy đủ cho Vikey rồi mở bàn phím.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing yet. Turn on Full Access for Vikey, then open the keyboard."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa có gì. Bật Truy cập đầy đủ cho Vikey rồi mở bàn phím."
+          }
+        }
+      }
+    },
+    "%lld lần mở · %lld lần iOS dừng lúc khởi động · %lld lần dừng khi đang tải · %lld lần dừng khi đang hiện": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld openings · %lld stopped by iOS at launch · %lld stopped while loading · %lld stopped while shown"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld lần mở · %lld lần iOS dừng lúc khởi động · %lld lần dừng khi đang tải · %lld lần dừng khi đang hiện"
+          }
+        }
+      }
+    },
+    "Gửi nhật ký khởi động": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send launch log"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gửi nhật ký khởi động"
+          }
+        }
+      }
+    },
+    "Lần dừng gần nhất: sau %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last stop: after %@"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lần dừng gần nhất: sau %@"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

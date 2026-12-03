@@ -19,6 +19,7 @@ struct MainView: View {
     @State private var added = KeyboardStatus.isAdded
     @State private var sample = ""
     @State private var logText = ""
+    @State private var launchText = ""
     /// The secret debug menu: five taps on the version (Tony, 2026-11-07).
     @AppStorage("debugMenu") private var debugMenu = false
     @State private var versionTaps = 0
@@ -110,8 +111,13 @@ struct MainView: View {
             .toolbar(.hidden, for: .navigationBar)
             .tint(Color.brand)   // one accent color (design/BRAND.md)
         }
-        .onChange(of: phase) { _, p in if p == .active { added = KeyboardStatus.isAdded; logText = KBLog.read() } }
-        .onAppear { logText = KBLog.read() }
+        .onChange(of: phase) { _, p in if p == .active { added = KeyboardStatus.isAdded; logText = KBLog.read(); launchText = LaunchLog.read() } }
+        .onAppear { logText = KBLog.read(); launchText = LaunchLog.read() }
+        // the keyboard moves its lines while it's up, also over this app's own sample field
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            logText = KBLog.read(); launchText = LaunchLog.read()
+        }
+        .onChange(of: debugMenu) { _, on in if on { logText = KBLog.read(); launchText = LaunchLog.read() } }
     }
 }
 
@@ -127,12 +133,35 @@ extension MainView {
                 Button("Xoá nhật ký", role: .destructive) { KBLog.clear(); logText = "" }
                 Text(logText.isEmpty ? LocalizedStringKey("Chưa có gì. Mở bàn phím Vikey và gõ thử.") : LocalizedStringKey("\(logText.split(separator: "\n").count) dòng")).font(.footnote).foregroundStyle(.secondary)
             }
+            launchLogRows
             Button { sendNudge("review") } label: { Label("Hiện lời mời đánh giá", systemImage: "star") }
             Button { sendNudge("bug") } label: { Label("Hiện lời mời góp ý", systemImage: "ladybug") }
             Button("Mở bảng đánh giá của Apple") { ReviewPrompt.request() }
             Button("Ẩn menu này", role: .destructive) { withAnimation { debugMenu = false } }
         } header: { Text("Menu ẩn") } footer: {
             Text(debugSent.map { "Mở bàn phím Vikey: lời mời \($0 == "review" ? "đánh giá" : "góp ý") hiện sau khi logo chạy xong." } ?? "Chạm 5 lần vào Phiên bản để ẩn hoặc hiện menu này.")
+        }
+    }
+
+    /// The keyboard's launch log (D71): how many keyboard processes iOS stopped, and the log to send.
+    @ViewBuilder var launchLogRows: some View {
+        let s = LaunchLog.summary(launchText)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Nhật ký khởi động bàn phím")
+            if launchText.isEmpty {
+                Text("Chưa có gì. Bật Truy cập đầy đủ cho Vikey rồi mở bàn phím.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Text("\(s.openings) lần mở · \(s.diedAtLaunch.count) lần iOS dừng lúc khởi động · \(s.diedLoading.count) lần dừng khi đang tải · \(s.diedShown.count) lần dừng khi đang hiện")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if let last = s.lastStop {
+                    Text("Lần dừng gần nhất: sau \(last)").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        if !launchText.isEmpty {
+            ShareLink(item: launchText, subject: Text("Vikey launch log")) {
+                Label("Gửi nhật ký khởi động", systemImage: "square.and.arrow.up")
+            }
         }
     }
 

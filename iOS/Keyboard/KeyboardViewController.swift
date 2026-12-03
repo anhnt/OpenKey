@@ -82,6 +82,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
     }
 
     override func loadView() {
+        LaunchRecorder.loading()   // the launch log (D71): Vikey's code got this far in this process
         let v = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
         v.allowsSelfSizing = true
         inputView = v
@@ -167,6 +168,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         stallWatch?.invalidate(); stallWatch = nil
         keyboard.feedback.stop()
         KBLog.flush()
+        LaunchRecorder.closed()
         SuggestLM.coolDown()
         setAI(.none)                   // a late answer must not open the preview off screen
         super.viewWillDisappear(animated)
@@ -314,6 +316,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         keyboard.animatesLanguage = true
         hasAppeared = true
         comingUp = false; setContentVisible(true)
+        LaunchRecorder.shown(fullAccess: hasFullAccess)
         // the suggestion models, paged in now the keyboard is up; the strip uses them from then on (SuggestLM.warmUp)
         SuggestLM.warmUp(vietnameseFirst: driver.language == 1) { [weak self] in self?.scheduleSuggestions() }
         keyboard.playMarkIntro()

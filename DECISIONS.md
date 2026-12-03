@@ -5,13 +5,25 @@ Each entry records what was asked, what was decided, and its status. Newest firs
 
 Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built yet), **Rejected**.
 
-## 71. The pointer freezes and jumps while Vikey runs
+## 72. The pointer freezes and jumps while Vikey runs
 
 **Status:** Agreed (2026-11-02): a bug fix, branch fix/click-listen-only-tap.
 
 **Problem.** On a Mac short of memory (swap almost full) the pointer froze, then jumped, with a Bluetooth mouse and with a Bolt receiver alike. With Vikey quit it moved smoothly. The event tap took clicks as well as keys, and held each one until Vikey's main thread answered; macOS's tap statistics showed seconds. macOS keeps events in order, so the pointer moves after a held click waited too.
 
 **Fix.** Clicks get their own listen-only tap: macOS passes them on without waiting, and Vikey still sees each one. Vikey never changed or swallowed a click, so nothing is lost. A key first handles the clicks that came before it (their run loop source is also in a private mode the key callback runs), so a click still ends the word typed before it. If macOS refuses the listen-only tap, clicks stay on the keyboard tap as before.
+
+## 71. The keyboard's launch log: catch iOS's launch crash on the phone (iOS)
+
+**Status:** Agreed (2026-12-02): built in 1.0.6 (70), hardened in 1.0.6 (71). Tony: "Cant you so something to collect the original error to fix the root cause?", then "I will install the version with launch log so I can give you the debug log when more future show up".
+
+**Why.** D70's crash happens inside iOS before any Vikey code runs, and the phone keeps nothing the user can find. Xcode's reports (13 of them) arrive days later, without what the phone was doing. 12 of the 13 hit a keyboard process 0-2 seconds after it started.
+
+**What.** Each keyboard process writes one line when it starts (`Keyboard/LaunchMark.m`, a C constructor: a few microseconds, before iOS starts any opening), and Vikey adds one when its controller loads, when the keyboard shows and when it closes, with the time since the start, the memory and Full Access. No typed text. The lines go to the keyboard's own Caches; with Full Access they move to the app group. No file lock (iOS kills a keyboard that it suspends while it holds one in the app group), and no file is written by two processes: each keyboard process writes only its own file; only that process turns it into a batch (or anyone, once the process is gone); each batch becomes its own file in the app group's launch-log folder, written whole and named after the batch (by UTC time that never goes back within a process), before the batch is deleted. A move cut off anywhere is sent again later as the same file, so no line is lost or doubled. The keyboard moves its lines when it shows and when it closes. The summary reads each process's lines in the order written (not by local time, which daylight saving can turn back), matches them to processes by pid (one whose start went out with the folder's oldest files begins at its first line left) and doesn't judge a process that is still running (by pid and boot time: a process from another boot is gone, whatever has its pid now). There is no clear button: the folder keeps itself to the newest 600 files, and a clear would have to reach lines still waiting in the keyboard. The menu's last stop is the last one in the log's order, shown as the time of that process's last line: it stopped after that. A process whose lines stop at its start line was stopped by iOS at launch; one that stops at "loaded" died in Vikey's own loading; one that stops at "shown" died while the keyboard was up.
+
+**Where.** The Vikey app's hidden menu (tap Phiên bản 5 times): counts of each kind, the last stop, "Gửi nhật ký khởi động" to share the log. The times match Xcode's crash reports, so each stop can be paired with its stack.
+
+**Tests.** `LaunchLogTests` (14): a writer whose file was taken, a clock set back, a process from another boot, a process whose start went out, a clock going back an hour, another process's file left alone while it runs, build 70's files still read, the summary (also with two processes interleaved), the start line's format and file, the move (in order, nothing left behind), a move cut off midway, waiting without access, and the folder's limit.
 
 ## 70. Opening the keyboard: iOS's own crash no longer takes Vikey down (iOS)
 

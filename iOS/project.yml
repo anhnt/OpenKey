@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: "5.10"
     CLANG_CXX_LANGUAGE_STANDARD: c++17
     MARKETING_VERSION: "1.0.6"
-    CURRENT_PROJECT_VERSION: "69"
+    CURRENT_PROJECT_VERSION: "71"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     DEVELOPMENT_LANGUAGE: en
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
@@ -23,6 +23,7 @@ targets:
       - path: App
       - path: Shared/VKSettings.swift
       - path: Shared/KBLog.swift
+      - path: Shared/LaunchLog.swift
       - path: ../App/Model/Acknowledgements.swift
       - path: ../App/Model/Brand.swift
     dependencies:
