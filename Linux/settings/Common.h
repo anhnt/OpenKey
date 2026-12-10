@@ -28,6 +28,8 @@ GtkWidget* wordmark(int px);
 void openUri(const char* uri);
 void loadCss();
 }
+bool usesIBusPreferences();
+int vikeyInInputSources();   // -1 when the desktop's setting is unavailable
 void buildMain(GtkApplication* app);
 void buildGuide(GtkApplication* app, bool thenMain);
 void buildEmoji(GtkApplication* app);

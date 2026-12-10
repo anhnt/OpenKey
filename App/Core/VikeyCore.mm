@@ -137,7 +137,7 @@ extern "C" {
 
     static bool UndoAutoFixWithBackspace();
     static void TLUndo();
-    int vTypingLogKeys = 1;                     // record the keys of each word in the typing log
+    int vTypingLogKeys = 0;                     // record the keys of each word in the typing log (opt-in: off by default)
     int vTypingLogEnabled = 0;                  // the typing log is a debug feature: off unless turned on
     static NSString* _tlApp = @"";              // bundle id of the app being typed in, for the log
     void TLFlush();
@@ -291,7 +291,14 @@ extern "C" {
             CFArrayRef languages = (CFArrayRef)TISGetInputSourceProperty(isource, kTISPropertyInputSourceLanguages);
             if (languages && CFArrayGetCount(languages) > 0) {
                 NSString* lang = (__bridge NSString*)(CFStringRef)CFArrayGetValueAtIndex(languages, 0);
-                _otherInputLanguage = ![lang isLike:@"en"];
+                if (lang.length == 0) {
+                    // A layout that names no primary language (a custom .keylayout, Unicode Hex Input, Pinyin/Hangul
+                    // layouts): the list is just alphabetical, so judge by whether it types ASCII letters.
+                    NSNumber* ascii = (__bridge NSNumber*)TISGetInputSourceProperty(isource, kTISPropertyInputSourceIsASCIICapable);
+                    _otherInputLanguage = !ascii.boolValue;
+                } else {
+                    _otherInputLanguage = ![lang isLike:@"en"];
+                }
             }
             CFRelease(isource);
         }
@@ -391,7 +398,7 @@ extern "C" {
         vAutoSwitchByTyping = AutoSwitchPaused() ? 0 : AutoSwitchForApp(_frontMostApp);
         _excludedApps = [NSSet setWithArray:[d arrayForKey:@"ExcludedApps"] ?: @[]];
         UpdateFrontExcluded();
-        vTypingLogKeys = get(@"TypingLogKeys", 1);
+        vTypingLogKeys = get(@"TypingLogKeys", 0);
         vTypingLogEnabled = get(@"TypingLogEnabled", 0);
         int hotkey = get(@"SwitchKeyStatus", 0);
         vSwitchKeyStatus = hotkey ? hotkey : 0x7A000206;  // default ⌥Z

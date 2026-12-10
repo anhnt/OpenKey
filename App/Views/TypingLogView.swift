@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Manual vs automatic switch counts and the latest typing-log events.
 struct TypingLogView: View {
-    @AppStorage(PrefKey.typingLogKeys) private var recordKeys = 1
+    @AppStorage(PrefKey.typingLogKeys) private var recordKeys = 0
     @State private var stats: [String: [String: Int]] = [:]
     @State private var events: [LogEvent] = []
     @State private var confirmClear = false
@@ -15,7 +15,7 @@ struct TypingLogView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Toggle("Ghi lại phím gõ của từng từ",
                        isOn: Binding(get: { recordKeys != 0 }, set: { recordKeys = $0 ? 1 : 0; Preferences.apply() }))
-                Text("Không bao giờ ghi trong ô mật khẩu, trình quản lý mật khẩu và Terminal.")
+                Text("Mặc định tắt. Không ghi trong ô mật khẩu, trình quản lý mật khẩu và Terminal. Terminal tích hợp trong IDE (VS Code, Cursor…) không được nhận biết, nên mật khẩu gõ ở đó có thể bị ghi.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 20)

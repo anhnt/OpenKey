@@ -110,14 +110,37 @@ void loadCss() {
 }  // namespace ui
 using namespace ui;
 
-/// Is Vikey one of the input sources (GNOME)? -1 when this desktop has no such setting.
+bool usesIBusPreferences() {
+    const char* desktop = g_getenv("XDG_CURRENT_DESKTOP"); if (!desktop) return false;
+    gchar** names = g_strsplit(desktop, ":", -1);
+    bool cinnamon = g_strv_contains(names, "X-Cinnamon") || g_strv_contains(names, "Cinnamon");
+    g_strfreev(names);
+    return cinnamon;
+}
+
 int vikeyInInputSources() {
     GSettingsSchemaSource* src = g_settings_schema_source_get_default(); if (!src) return -1;
-    GSettingsSchema* sc = g_settings_schema_source_lookup(src, "org.gnome.desktop.input-sources", TRUE); if (!sc) return -1; g_settings_schema_unref(sc);
-    GSettings* s = g_settings_new("org.gnome.desktop.input-sources"); GVariant* v = g_settings_get_value(s, "sources");
-    int found = 0; GVariantIter it; const char *type, *id; g_variant_iter_init(&it, v);
-    while (g_variant_iter_next(&it, "(&s&s)", &type, &id)) if (!strcmp(type, "ibus") && !strcmp(id, "vikey")) found = 1;
-    g_variant_unref(v); g_object_unref(s); return found;
+    // Cinnamon can have the GNOME schema installed, but IBus Preferences writes its own engine list.
+    bool ibus = usesIBusPreferences();
+    const char* schema = ibus ? "org.freedesktop.ibus.general" : "org.gnome.desktop.input-sources";
+    const char* key = ibus ? "preload-engines" : "sources";
+    GSettingsSchema* sc = g_settings_schema_source_lookup(src, schema, TRUE); if (!sc) return -1;
+    if (!g_settings_schema_has_key(sc, key)) { g_settings_schema_unref(sc); return -1; }
+    GSettings* s = g_settings_new_full(sc, nullptr, nullptr); g_settings_schema_unref(sc);
+
+    int found = 0;
+    if (ibus) {
+        gchar** engines = g_settings_get_strv(s, key);
+        found = g_strv_contains(engines, "vikey");
+        g_strfreev(engines);
+    } else {
+        GVariant* v = g_settings_get_value(s, key);
+        GVariantIter it; const char *type, *id; g_variant_iter_init(&it, v);
+        while (g_variant_iter_next(&it, "(&s&s)", &type, &id)) if (!strcmp(type, "ibus") && !strcmp(id, "vikey")) found = 1;
+        g_variant_unref(v);
+    }
+    g_object_unref(s);
+    return found;
 }
 void spawnSelf(const char* arg) { gchar* argv[] = {(gchar*)"vikey-settings", (gchar*)arg, nullptr}; g_spawn_async(nullptr, argv, nullptr, (GSpawnFlags)G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr); }
 

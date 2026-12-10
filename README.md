@@ -34,7 +34,7 @@ Vikey needs Accessibility permission (to read and rewrite keystrokes). On first 
 
 ## Debug typing log
 
-For tuning auto switch, turn on Gỡ lỗi → Ghi nhật ký gõ in the menu bar. It counts manual vs automatic switches and (optionally) records the keys of each word to `~/Library/Application Support/Vikey/typing-log.jsonl`, never in password fields, password managers or terminals. Off by default. Analyze with `Tools/autoswitch/analyze_log.py`.
+For tuning auto switch, turn on Gỡ lỗi → Ghi nhật ký gõ in the menu bar. It counts manual vs automatic switches and writes a record with the time, app bundle ID, and site host for each switch. It also (optionally) records the keys of each word to `~/Library/Application Support/Vikey/typing-log.jsonl`. Recording keys is a separate switch in the log window and is off by default, so by default the file has no key text. When on, it skips password fields, password managers and standalone terminals, but not terminals built into other apps (VS Code, Cursor, JetBrains…), where a `sudo` or `ssh` password can be recorded: leave it off, or check the file before sharing it. The log itself is off by default. Analyze with `Tools/autoswitch/analyze_log.py`.
 
 ## Engine tests
 

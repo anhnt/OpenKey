@@ -836,6 +836,7 @@ Neighbors as the main signal made things worse (mixed text puts English nouns ne
 - **Typing log off by default.** With the log off, nothing is counted or recorded: every log entry point returns immediately, so the log costs nothing on the typing path.
 - **Where it lives now:** the menu bar submenu "Gỡ lỗi" → "Ghi nhật ký gõ" turns it on. "Xem nhật ký gõ…" opens the window and is disabled while logging is off. The main window no longer has a log row.
 - **Website:** every mention is removed (changelog, FAQ, privacy). The README documents it under "Debug typing log".
+- **Recording keys is off by default too (issue #15).** Turning the log on records counts and, for each switch, the time, app bundle ID, and site host. The keys of each word are recorded only after "Ghi lại phím gõ của từng từ" is switched on in the log window. An exclusion list cannot cover every app with a built-in terminal, so a `sudo` password typed in an IDE terminal would otherwise be logged.
 - **Credits:** the main window footer is gone. The standard About panel ("Giới thiệu Vikey" in the menu) shows Tony Dinh, the OpenKey/Tuyen Mai credit, GPL-3.0, and links to vikey.app and GitHub. The Info.plist copyright is "© 2026 Tony Dinh".
 - **Repo:** the GitHub repo's website is set to https://vikey.app.
 
