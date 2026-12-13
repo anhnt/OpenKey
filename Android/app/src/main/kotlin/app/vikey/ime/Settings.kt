@@ -21,7 +21,7 @@ object Settings {
     const val LANGUAGE = "Language"
     const val DID_ONBOARD = "didOnboard"
     const val EMOJI_TONE = "emojiTone"
-    /** The app's hidden menu: "review:<time>" or "bug:<time>" shows that nudge the next time the keyboard opens. */
+    /** The app's hidden menu: "review:<time>" shows the review nudge the next time the keyboard opens. */
     const val DEBUG_NUDGE = "DebugNudge"
 
     val defaults = mapOf(

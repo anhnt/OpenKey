@@ -122,7 +122,7 @@ struct MainView: View {
 }
 
 extension MainView {
-    /// The secret debug menu: the keyboard's nudges, shown the next time the keyboard opens.
+    /// The secret debug menu: the keyboard's nudge, shown the next time the keyboard opens.
     var debugSection: some View {
         Section {
             Toggle(isOn: $diagnostics) { Tip("Hiện thông số", "Phía trên các phím hiện thời gian xử lý mỗi lần chạm, số lần rung và số lần chạm iOS gửi tới, và ghi vào nhật ký. Nhật ký không chứa chữ bạn gõ, chỉ có thời gian và loại phím (chữ, dấu cách, xoá…). Cần Truy cập đầy đủ để bàn phím ghi được nhật ký.") }
@@ -135,11 +135,10 @@ extension MainView {
             }
             launchLogRows
             Button { sendNudge("review") } label: { Label("Hiện lời mời đánh giá", systemImage: "star") }
-            Button { sendNudge("bug") } label: { Label("Hiện lời mời góp ý", systemImage: "ladybug") }
             Button("Mở bảng đánh giá của Apple") { ReviewPrompt.request() }
             Button("Ẩn menu này", role: .destructive) { withAnimation { debugMenu = false } }
         } header: { Text("Menu ẩn") } footer: {
-            Text(debugSent.map { "Mở bàn phím Vikey: lời mời \($0 == "review" ? "đánh giá" : "góp ý") hiện sau khi logo chạy xong." } ?? "Chạm 5 lần vào Phiên bản để ẩn hoặc hiện menu này.")
+            Text(debugSent != nil ? "Mở bàn phím Vikey: lời mời đánh giá hiện sau khi logo chạy xong." : "Chạm 5 lần vào Phiên bản để ẩn hoặc hiện menu này.")
         }
     }
 

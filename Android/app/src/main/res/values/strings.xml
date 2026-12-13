@@ -84,9 +84,7 @@
     <string name="feedback_short">Feedback</string>
     <string name="sec_hidden">Hidden menu</string>
     <string name="show_review_nudge">Show the review invite</string>
-    <string name="show_bug_nudge">Show the bug report invite</string>
     <string name="hide_menu">Hide this menu</string>
     <string name="hidden_menu_footer">Tap Version 5 times to hide or show this menu.</string>
     <string name="nudge_sent_review">Open the Vikey keyboard: the review invite shows after the logo has played.</string>
-    <string name="nudge_sent_bug">Open the Vikey keyboard: the bug report invite shows after the logo has played.</string>
 </resources>

@@ -14,7 +14,6 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
@@ -183,12 +182,11 @@ fun MainScreen(onReviewOnboarding: () -> Unit, onAcknowledgements: () -> Unit) {
                 // the keyboard's nudges, shown the next time the keyboard opens (after the mark's intro)
                 fun sendNudge(k: String) { prefs.edit().putString(Settings.DEBUG_NUDGE, "$k:${System.currentTimeMillis() / 1000.0}").apply(); debugSent = k }
                 LinkRow(stringResource(R.string.show_review_nudge), icon = { Icon(Icons.Outlined.StarOutline, null, tint = brand) }) { sendNudge("review") }
-                LinkRow(stringResource(R.string.show_bug_nudge), icon = { Icon(Icons.Outlined.BugReport, null, tint = brand) }) { sendNudge("bug") }
                 Row(Modifier.fillMaxWidth().clickable { debugMenu = false; prefs.edit().putBoolean("debugMenu", false).apply() }.padding(16.dp)) {
                     Text(stringResource(R.string.hide_menu), color = MaterialTheme.colorScheme.error)
                 }
             }
-            Footer(debugSent?.let { stringResource(if (it == "review") R.string.nudge_sent_review else R.string.nudge_sent_bug) } ?: stringResource(R.string.hidden_menu_footer))
+            Footer(debugSent?.let { stringResource(R.string.nudge_sent_review) } ?: stringResource(R.string.hidden_menu_footer))
             Spacer(Modifier.height(16.dp))
         }
         item {

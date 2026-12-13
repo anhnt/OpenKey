@@ -19,7 +19,7 @@ struct RootView: View {
                 OnboardingView { didOnboard = true }
             }
         }
-        // The keyboard's nudges: vikey://review (Apple's review sheet), vikey://feedback (the form).
+        // The keyboard's nudge: vikey://review (the App Store's review page).
         .onOpenURL { ReviewPrompt.handle($0, openURL: openURL) }
     }
 }

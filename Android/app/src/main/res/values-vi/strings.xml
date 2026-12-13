@@ -82,9 +82,7 @@
     <string name="feedback_short">Góp ý</string>
     <string name="sec_hidden">Menu ẩn</string>
     <string name="show_review_nudge">Hiện lời mời đánh giá</string>
-    <string name="show_bug_nudge">Hiện lời mời góp ý</string>
     <string name="hide_menu">Ẩn menu này</string>
     <string name="hidden_menu_footer">Chạm 5 lần vào Phiên bản để ẩn hoặc hiện menu này.</string>
     <string name="nudge_sent_review">Mở bàn phím Vikey: lời mời đánh giá hiện sau khi logo chạy xong.</string>
-    <string name="nudge_sent_bug">Mở bàn phím Vikey: lời mời góp ý hiện sau khi logo chạy xong.</string>
 </resources>
