@@ -200,7 +200,7 @@ final class NudgeRenderTests: XCTestCase {
         KeyboardView.barOn = true
         KeyboardView.langStyle = 1
         for dark in [false, true] {
-            for k in [NudgeView.Kind.review, .bug] {
+            for k in [NudgeView.Kind.review] {
                 let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: 402, height: KeyboardView.keyboardHeight(compactHeight: false)))
                 kb.dark = dark
                 kb.languageShort = "VI"; kb.languageTitle = "Tiếng Việt"
@@ -254,31 +254,21 @@ final class NudgesTests: XCTestCase {
         for _ in 0..<10 { n.autoSwitched() }
         XCTAssertEqual(n.due(), .review)
     }
-    func testBugAfterTheSecondUndoInADay() {
+    func testNoFeedbackNudgeAfterUndos() {
         let n = make()
-        n.undone()
-        XCTAssertNil(n.due(afterUndo: true))
-        n.undone()
-        XCTAssertEqual(n.due(afterUndo: true), .bug)
-        XCTAssertNil(n.due(), "only right after an undo")
-        n.shown(.bug)
-        n.undone()
-        XCTAssertNil(n.due(afterUndo: true), "once a day")
-        t += 86401; n.undone(); n.undone()
-        XCTAssertEqual(n.due(afterUndo: true), .bug)
-        n.closed(.bug)
-        t += 86401; n.undone(); n.undone()
-        XCTAssertNil(n.due(afterUndo: true), "✕: 2 weeks")
-        t += 14 * 86400; n.undone(); n.undone()
-        XCTAssertEqual(n.due(afterUndo: true), .bug)
+        for _ in 0..<5 { n.undone() }
+        XCTAssertNil(n.due(), "the bug-report nudge is gone (2026-12-13)")
     }
     func testManualSwitchRightAfterAnAutoOneIsAnUndo() {
         let n = make()
-        n.autoSwitched(); t += 2; n.manualSwitch()
-        n.autoSwitched(); t += 2; n.manualSwitch()
-        XCTAssertEqual(n.due(afterUndo: true), .bug)
+        for _ in 0..<119 { n.autoSwitched() }
+        t += 2; n.manualSwitch()
+        n.autoSwitched()
+        XCTAssertNil(n.due(), "an undo in the last 20 switches")
         let m = make()
-        m.autoSwitched(); t += 10; m.manualSwitch(); m.manualSwitch()
-        XCTAssertNil(m.due(afterUndo: true), "a switch long after isn't an undo")
+        for _ in 0..<119 { m.autoSwitched() }
+        t += 10; m.manualSwitch()
+        m.autoSwitched()
+        XCTAssertEqual(m.due(), .review, "a switch long after isn't an undo")
     }
 }

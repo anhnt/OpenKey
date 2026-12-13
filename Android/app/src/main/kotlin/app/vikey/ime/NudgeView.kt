@@ -20,7 +20,7 @@ import kotlin.math.sqrt
 
 /**
  * A nudge in the empty suggestion strip: a few words, then an action button, and an ✕. Port of iOS/Keyboard/Nudge.swift
- * (Tony, 2026-11-07): "Thích Vikey? [★ Gửi đánh giá]" invites a review; "Gặp lỗi? [Gửi góp ý]" a bug report. It opens
+ * (Tony, 2026-11-07): "Thích Vikey? [★ Gửi đánh giá]" invites a review (the bug report's "Gặp lỗi?" went, 2026-12-13). It opens
  * like the corner mark: the capsule springs out, the button's symbol pops in with a turn, the words rise one after
  * another; ✕ folds it back. Drawn on the keyboard's canvas; KeyboardView routes the strip's touches to it.
  */
@@ -56,7 +56,6 @@ class NudgeView(private val view: View, private val ctx: Context, private val d:
         var englishForTests: Boolean? = null
         fun copy(k: Nudges.Kind, english: Boolean): Pair<String, String> = when (k) {
             Nudges.Kind.REVIEW -> if (english) "Like Vikey?" to "Rate it" else "Thích Vikey?" to "Gửi đánh giá"
-            Nudges.Kind.BUG -> if (english) "Found a bug?" to "Send feedback" else "Gặp lỗi?" to "Gửi góp ý"
         }
     }
     private val english get() = englishForTests ?: (android.content.res.Resources.getSystem().configuration.locales[0].language != "vi")
@@ -141,7 +140,7 @@ class NudgeView(private val view: View, private val ctx: Context, private val d:
             fill.color = brand; fill.alpha = (255 * bAlpha).toInt()
             c.drawRoundRect(buttonRect, bh / 2, bh / 2, fill)
             val s = (14 * d).toInt(); val sx = (buttonRect.left + 10 * d).toInt(); val sy = (buttonRect.centerY() - s / 2f).toInt()
-            val ic = icon(if (kind == Nudges.Kind.REVIEW) R.drawable.ic_star_fill else R.drawable.ic_ladybug)
+            val ic = icon(R.drawable.ic_star_fill)
             ic.setTint(Color.WHITE); ic.alpha = (255 * bAlpha).toInt(); ic.setBounds(sx, sy, sx + s, sy + s)
             c.save(); c.rotate(sRot.toFloat(), sx + s / 2f, sy + s / 2f); c.scale(sScale.toFloat(), sScale.toFloat(), sx + s / 2f, sy + s / 2f); ic.draw(c); c.restore()
             buttonPaint.alpha = (255 * bAlpha).toInt()

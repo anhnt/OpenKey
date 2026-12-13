@@ -328,14 +328,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
     private let nudges = Nudges()
     private var nudgeWired = false
     /// The nudge due, if any, a moment from now, on an empty strip while no word is being typed.
-    private func nudgeSoon(afterUndo: Bool = false, after delay: Double = 0.8) {
+    private func nudgeSoon(after delay: Double = 0.8) {
         if !nudgeWired {
             nudgeWired = true
             keyboard.onNudge = { [weak self] k, acted in if acted { self?.nudges.acted(k) } else { self?.nudges.closed(k) } }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.keyboard.suggestions.isEmpty, self.wordPrefix.isEmpty, self.keyboard.bar.nudge == nil,
-                  let k = self.nudges.due(afterUndo: afterUndo) else { return }
+                  let k = self.nudges.due() else { return }
             self.nudges.shown(k)
             self.keyboard.bar.showNudge(k)
         }
@@ -463,7 +463,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             if keyboard.layer_ == .numbers || keyboard.layer_ == .symbols { keyboard.layer_ = .letters }   // like space: a new line starts on ABC (Tony)
             type("\n")
         case .backspace:
-            if undoCorrection() { nudges.undone(); nudgeSoon(afterUndo: true); break }
+            if undoCorrection() { nudges.undone(); break }
             backspace()
         case .shift:
             let t = now
@@ -475,7 +475,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             keyboard.layer_ = l
             if l == .letters { updateAutoShift(lastContext ?? "") }   // back on ABC after a new line or ". ": the capital shows
         case .language:
-            nudges.manualSwitch(); nudgeSoon(afterUndo: true)
+            nudges.manualSwitch()
             lastCorrection = nil
             driver.manualSwitch(at: now)
             fieldLanguage = nil
@@ -555,7 +555,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             wordCaps = min(wordCaps, wordPrefix.count)
         }
         let e = driver.backspace(at: now)
-        if e.languageChanged { nudges.undone(); nudgeSoon(afterUndo: true) }   // Backspace put back what an auto switch changed
+        if e.languageChanged { nudges.undone() }   // Backspace put back what an auto switch changed
         apply(e)
     }
 

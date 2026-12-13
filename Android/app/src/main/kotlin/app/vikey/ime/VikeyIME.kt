@@ -165,7 +165,7 @@ class VikeyIME : InputMethodService(), KeyboardView.Listener, EmojiKeyboardView.
             if (isPasswordField) null else englishLetterOdds(compute = false)?.let { it to false } ?: vietnameseKeyOdds(compute = false)?.let { it to true }
         }
         keyboard.wordEnds = { letter -> !isPasswordField && wordEnds(letter) }
-        keyboard.onNudge = { k, acted -> if (acted) { nudges.acted(k); openNudge(k) } else nudges.closed(k) }
+        keyboard.onNudge = { k, acted -> if (acted) { nudges.acted(k); openNudge() } else nudges.closed(k) }
         root.setBackgroundColor(keyboard.background)   // the system keyboard's background
         root.addView(keyboard, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, heightPx()))
         emojiView = null
@@ -457,7 +457,7 @@ class VikeyIME : InputMethodService(), KeyboardView.Listener, EmojiKeyboardView.
             }
             KeyKind.Backspace -> {
                 if (deleteSelection()) return
-                if (undoCorrection()) { nudges.undone(); nudgeSoon(afterUndo = true); return }
+                if (undoCorrection()) { nudges.undone(); return }
                 backspace()
             }
             KeyKind.Shift -> {
@@ -472,7 +472,7 @@ class VikeyIME : InputMethodService(), KeyboardView.Listener, EmojiKeyboardView.
                 if (kind.l == KeyboardView.Layer.LETTERS) updateAutoShift(lastContext ?: "")   // back on ABC after a new line or ". ": the capital shows
             }
             KeyKind.Language -> {
-                nudgeSoon(afterUndo = nudges.manualSwitch())   // the bug invite only when this switch undid an auto one
+                nudges.manualSwitch()
                 lastCorrection = null; driver.manualSwitch(now); fieldLanguage = null; saveLanguage(); refresh()
             }
             KeyKind.Globe -> if (Build.VERSION.SDK_INT >= 28) switchToNextInputMethod(false) else keyboardGlobeHold()
@@ -561,7 +561,7 @@ class VikeyIME : InputMethodService(), KeyboardView.Listener, EmojiKeyboardView.
             if (n > 1) { ic?.deleteSurroundingText(n, 0); driver.resetContext(); afterEdit(n, ""); return }
         }
         val e = driver.backspace(now)
-        if (e.languageChanged) { nudges.undone(); nudgeSoon(afterUndo = true) }   // Backspace put back what an auto switch changed
+        if (e.languageChanged) nudges.undone()   // Backspace put back what an auto switch changed
         apply(e)
     }
     private fun lastGraphemeLength(s: String): Int {
@@ -916,10 +916,10 @@ class VikeyIME : InputMethodService(), KeyboardView.Listener, EmojiKeyboardView.
 
     /** The nudge due, if any, a moment from now, on an empty strip while no word is being typed. The review invite only
      *  when Vikey came from Google Play (a review there needs the Play install). */
-    private fun nudgeSoon(afterUndo: Boolean = false, after: Double = 0.8) {
+    private fun nudgeSoon(after: Double = 0.8) {
         handler.postDelayed({
             if (!::keyboard.isInitialized || !shown || keyboard.suggestions.isNotEmpty() || wordPrefix.isNotEmpty() || keyboard.nudgeShown) return@postDelayed
-            val k = nudges.due(afterUndo) ?: return@postDelayed
+            val k = nudges.due() ?: return@postDelayed
             if (k == Nudges.Kind.REVIEW && !fromPlay) return@postDelayed
             if (keyboard.showNudge(k)) nudges.shown(k)   // counted only when it showed (not on a number pad, say)
         }, (after * 1000).toLong())
@@ -940,14 +940,11 @@ class VikeyIME : InputMethodService(), KeyboardView.Listener, EmojiKeyboardView.
         return true
     }
 
-    /** A nudge's button: the Play listing to rate Vikey, or the feedback form (the iOS app opens the App Store's review
-     *  page and the same form). */
-    private fun openNudge(k: Nudges.Kind) {
-        val url = if (k == Nudges.Kind.REVIEW) "market://details?id=$packageName"
-            else "https://vikey.app${if (android.content.res.Resources.getSystem().configuration.locales[0].language != "vi") "/en" else ""}/feedback?platform=android&v=${BuildConfig.VERSION_NAME}"
-        val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /** A nudge's button: the Play listing to rate Vikey (the iOS app opens the App Store's review page). */
+    private fun openNudge() {
+        val i = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try { startActivity(i) } catch (_: Exception) {
-            if (k == Nudges.Kind.REVIEW) try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
         }
     }
 
