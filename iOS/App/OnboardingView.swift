@@ -24,6 +24,9 @@ struct OnboardingView: View {
                 }
                 .tabViewStyle(.page(indexDisplayMode: .always))
                 .indexViewStyle(.page(backgroundDisplayMode: .always))
+                // .page doesn't size its pages: each takes this width (the window's, not the screen's: on the
+                // iPhone Duo the app can share the screen, and folding it changes the size)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 Button {
                     if page < 2 { withAnimation { page += 1 } } else { done() }
                 } label: {
@@ -34,13 +37,16 @@ struct OnboardingView: View {
                                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .shadow(color: Color.brand.opacity(0.35), radius: 12, y: 6)
                 }
+                .frame(maxWidth: Self.column - 48)
                 .padding(.horizontal, 24).padding(.bottom, 12)
             }
         }
         .onChange(of: phase) { _, p in if p == .active { added = KeyboardStatus.isAdded } }
     }
 
-    private var width: CGFloat { UIScreen.main.bounds.width }
+    @State private var width: CGFloat = 0
+    /// The widest a page's text runs: on the open iPhone Duo (about 670 pt) the pages keep a phone's column.
+    private static let column: CGFloat = 520
 
     private var intro: some View {
         VStack(spacing: 22) {
@@ -55,7 +61,7 @@ struct OnboardingView: View {
             DemoCard().padding(.top, 8)
             Spacer(); Spacer()
         }
-        .padding(.horizontal, 24).frame(width: width)
+        .padding(.horizontal, 24).frame(maxWidth: Self.column).frame(width: width > 0 ? width : nil)
     }
 
     private var addKeyboard: some View {
@@ -79,7 +85,7 @@ struct OnboardingView: View {
                 .font(.footnote).foregroundStyle(.secondary)
             Spacer(); Spacer()
         }
-        .padding(.horizontal, 28).frame(width: width, alignment: .leading)
+        .padding(.horizontal, 28).frame(maxWidth: Self.column, alignment: .leading).frame(width: width > 0 ? width : nil)
     }
 
     @State private var sample = ""
@@ -96,7 +102,7 @@ struct OnboardingView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.brand.opacity(0.3)))
             Spacer(); Spacer()
         }
-        .padding(.horizontal, 28).frame(width: width, alignment: .leading)
+        .padding(.horizontal, 28).frame(maxWidth: Self.column, alignment: .leading).frame(width: width > 0 ? width : nil)
     }
 }
 

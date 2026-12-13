@@ -1,7 +1,7 @@
 #!/bin/bash
 # Vikey iOS → TestFlight. Unsigned archive → sign the keyboard extension, then the app, each with
 # its App Store profile's entitlements → IPA → altool upload. Bump CURRENT_PROJECT_VERSION first.
-# NO_UPLOAD=1 stops after signing (QA the IPA).
+# NO_UPLOAD=1 stops after signing (QA the IPA). ARCHIVE=<unsigned .xcarchive> signs that one instead of archiving.
 set -euo pipefail
 cd "$(dirname "$0")"
 CERT="D65079A872D9780C59A00352DA1334085760F4C3"   # Apple Distribution (skyline-ci keychain)
@@ -11,19 +11,27 @@ S=build/signing
 echo "==> engine rule lock"
 ../Tools/autoswitch/check.sh >/dev/null || { echo "check.sh failed: engine behavior changed"; exit 1; }
 
-echo "==> regenerate + clean"
-xcodegen generate >/dev/null
-rm -rf build/Vikey.xcarchive build/ship
+if [ -n "${ARCHIVE:-}" ]; then
+  # an unsigned archive made elsewhere, e.g. with Xcode 27 (the iOS 27.1+ SDK is what gives the app the iPhone
+  # Duo's whole screen) on a Mac whose macOS runs it
+  echo "==> unsigned archive from $ARCHIVE"
+  rm -rf build/Vikey.xcarchive build/ship
+  cp -R "$ARCHIVE" build/Vikey.xcarchive
+else
+  echo "==> regenerate + clean"
+  xcodegen generate >/dev/null
+  rm -rf build/Vikey.xcarchive build/ship
 
-echo "==> unsigned archive"
-xcodebuild archive -project VikeyiOS.xcodeproj -scheme Vikey -configuration Release \
-  -destination 'generic/platform=iOS' -archivePath build/Vikey.xcarchive \
-  CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO >/dev/null
+  echo "==> unsigned archive"
+  xcodebuild archive -project VikeyiOS.xcodeproj -scheme Vikey -configuration Release \
+    -destination 'generic/platform=iOS' -archivePath build/Vikey.xcarchive \
+    CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=NO >/dev/null
+fi
 
 APP="build/Vikey.xcarchive/Products/Applications/Vikey.app"
 EXT="$APP/PlugIns/VikeyKeyboard.appex"
 VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
-echo "==> archived build $VER"
+echo "==> archived build $VER, SDK $(/usr/libexec/PlistBuddy -c "Print :DTSDKName" "$APP/Info.plist")"
 ls "$APP" | grep -q Assets.car || { echo "FAIL: no Assets.car (app icon)"; exit 1; }
 [ -d "$EXT" ] || { echo "FAIL: keyboard extension missing"; exit 1; }
 
