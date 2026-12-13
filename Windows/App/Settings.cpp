@@ -9,10 +9,13 @@
 #include "Prefs.h"
 #include "KeyMap.h"
 #include "Emoji.h"
+#include "ExcludedApps.h"
 #include "resource.h"
 #include <commctrl.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <objidl.h>
 #include <d2d1.h>
 #include <dwrite.h>
@@ -25,6 +28,8 @@ namespace Gdiplus { using std::min; using std::max; }
 #include <map>
 #include <fstream>
 #include <functional>
+#include <thread>
+#include <deque>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "d2d1.lib")
@@ -34,7 +39,7 @@ using namespace Gdiplus;
 namespace vikey { namespace ui {
 
 // ---- shared look ---------------------------------------------------------------------------
-static HFONT fBody, fBodyBold, fSmall, fWordmark, fTitle, fMono, fTitle2, fCallout, fMonoBold, fWordmark24;
+static HFONT fBody, fBodyBold, fSmall, fWordmark, fTitle, fMono, fTitle2, fCallout, fMonoBold, fWordmark24, fTab, fTabIcon, fMinus;
 static const COLORREF BG = RGB(246, 246, 246), GROUP = RGB(255, 255, 255), BORDER = RGB(226, 226, 226), SEP = RGB(236, 236, 236);
 static const COLORREF TEXT = RGB(0, 0, 0), SECONDARY = RGB(110, 110, 115), TERTIARY = RGB(170, 170, 175), ACCENT = RGB(10, 124, 255), GREEN = RGB(52, 199, 89), TOGGLE_OFF = RGB(233, 233, 235);
 static const COLORREF BRAND = RGB(79, 70, 229);   // design/BRAND.md #4F46E5
@@ -47,6 +52,10 @@ static void initLook() {
     auto mk = [](int px, int weight, const wchar_t* face = L"Segoe UI") { return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face); };
     fBody = mk(15, FW_NORMAL); fBodyBold = mk(15, FW_SEMIBOLD); fSmall = mk(13, FW_NORMAL); fWordmark = mk(24, FW_BOLD); fTitle = mk(17, FW_SEMIBOLD); fMono = mk(13, FW_NORMAL, L"Consolas");
     fTitle2 = mk(20, FW_SEMIBOLD); fCallout = mk(14, FW_NORMAL); fMonoBold = mk(15, FW_BOLD, L"Consolas"); fWordmark24 = mk(26, FW_BOLD);
+    // the tab icons: Windows 11's icon font, Windows 10's otherwise (the same code points)
+    LOGFONTW lf = {}; lf.lfCharSet = DEFAULT_CHARSET; wcscpy_s(lf.lfFaceName, L"Segoe Fluent Icons"); HDC sdc = GetDC(nullptr); bool fluent = false;
+    EnumFontFamiliesExW(sdc, &lf, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM found) { *(bool*)found = true; return 0; }, (LPARAM)&fluent, 0); ReleaseDC(nullptr, sdc);
+    fTab = mk(12, FW_NORMAL); fTabIcon = mk(20, FW_NORMAL, fluent ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets"); fMinus = mk(16, FW_NORMAL, fluent ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets");
     INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES | ICC_LINK_CLASS | ICC_BAR_CLASSES}; InitCommonControlsEx(&icc);
 }
 static Color gp(COLORREF c, BYTE a = 255) { return Color(a, GetRValue(c), GetGValue(c), GetBValue(c)); }
@@ -193,7 +202,12 @@ static LRESULT CALLBACK buttonProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         roundRect(g, RectF(0.5f, 0.5f, (float)rc.right - 1, (float)rc.bottom - 1), 7, fill, prominent ? Color(0, 0, 0, 0) : gp(RGB(214, 214, 218)));
         wchar_t t[64]; GetWindowTextW(h, t, 64);
         SelectObject(mem, fBody); SetBkMode(mem, TRANSPARENT); SetTextColor(mem, prominent ? RGB(255, 255, 255) : (enabled ? TEXT : TERTIARY));
-        DrawTextW(mem, t, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        RECT tr = rc;
+        if (GetPropW(h, L"vkmenu")) {   // a pull-down menu (SwiftUI Menu): the title, then a chevron
+            tr.right -= 16; float cx = (float)rc.right - 15, cy = rc.bottom / 2.0f;
+            Pen pen(gp(enabled ? SECONDARY : TERTIARY), 1.4f); PointF pts[3] = {{cx - 3.5f, cy - 1.8f}, {cx, cy + 1.8f}, {cx + 3.5f, cy - 1.8f}}; g.DrawLines(&pen, pts, 3);
+        }
+        DrawTextW(mem, t, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY); SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); EndPaint(h, &ps); return 0; }
     case WM_LBUTTONDOWN: SetPropW(h, L"vkdown", (HANDLE)1); SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
     case WM_LBUTTONUP: {
@@ -204,7 +218,7 @@ static LRESULT CALLBACK buttonProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ENABLE: InvalidateRect(h, nullptr, FALSE); break;
     case WM_ERASEBKGND: return 1;
     case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, IDC_ARROW)); return TRUE;
-    case WM_NCDESTROY: RemovePropW(h, L"vkbg"); RemovePropW(h, L"vkdown"); break;
+    case WM_NCDESTROY: RemovePropW(h, L"vkbg"); RemovePropW(h, L"vkdown"); RemovePropW(h, L"vkmenu"); break;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -218,9 +232,12 @@ static void commitRecorder(HWND h, int value) {
     Recorder* r = rec(h);
     if (!r->modsOnly) {   // the emoji hotkey: a key with Ctrl/Alt/Win, and not the language switch
         if (!(value & 0x700)) return;
-        if ((value & ~0x8000) == (currentHotkey() & ~0x8000)) return;
+        if ((value & 0xFFF) == (currentHotkey() & 0xFFF)) return;
         r->value = value & ~0x8000;
-    } else r->value = value | (currentHotkey() & 0x8000);
+    } else {              // the language switch: not the emoji picker's keys (only while the picker is on)
+        if (prefs::getInt(L"EmojiPicker", 0) && (value & 0xFFF) == (prefs::getInt(L"EmojiHotkey", 0) & 0xFFF)) return;
+        r->value = value | (currentHotkey() & 0x8000);
+    }
     r->recording = false; prefs::setInt(r->pref, r->value); core::reloadSettings(); InvalidateRect(h, nullptr, FALSE);
     SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), BN_CLICKED), (LPARAM)h);
     afterHotkeyChange();
@@ -270,6 +287,73 @@ static LRESULT CALLBACK hotkeyProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// Icon tabs (MainView.swift tabBar): five 80x50 buttons, 2 apart, an icon over the title; the selected one in the
+// accent colour on a light rounded fill. GWLP_USERDATA = selected index; BN_CLICKED on change; arrows move.
+struct TabDef { const wchar_t* id; const wchar_t* title; wchar_t icon; };
+static const TabDef TABS[] = {   // SF Symbols gearshape, arrow.left.arrow.right, character.cursor.ibeam, face.smiling, nosign
+    {L"general", L"Chung", 0xE713}, {L"auto", L"Tự chuyển", 0xE8AB}, {L"viet", L"Gõ tiếng Việt", 0xE8D2}, {L"emoji", L"Emoji", 0xE76E}, {L"excluded", L"Loại trừ", 0xE733}};
+static bool _tabKeys = false;   // the tabs were last used with the arrow keys: show the focus rectangle (rebuilt with the page)
+static const int TAB_COUNT = 5, TAB_W = 80, TAB_H = 50, TAB_GAP = 2, TABS_W = TAB_COUNT * TAB_W + (TAB_COUNT - 1) * TAB_GAP;
+static LRESULT CALLBACK tabsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    int sel = (int)GetWindowLongPtrW(h, GWLP_USERDATA);
+    auto select = [&](int i) {
+        if (i < 0 || i >= TAB_COUNT || i == sel) return;
+        SetWindowLongPtrW(h, GWLP_USERDATA, i); InvalidateRect(h, nullptr, FALSE);
+        SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), BN_CLICKED), (LPARAM)h);
+    };
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT rc; GetClientRect(h, &rc);
+        HDC mem = CreateCompatibleDC(dc); HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom); HGDIOBJ old = SelectObject(mem, bmp);
+        HBRUSH bg = CreateSolidBrush(BG); FillRect(mem, &rc, bg); DeleteObject(bg);
+        Graphics g(mem); g.SetSmoothingMode(SmoothingModeAntiAlias); SetBkMode(mem, TRANSPARENT);
+        for (int i = 0; i < TAB_COUNT; i++) {
+            int x = i * (TAB_W + TAB_GAP); bool on = i == sel;
+            if (on) roundRect(g, RectF((float)x, 0, (float)TAB_W, (float)TAB_H), 8, gp(RGB(226, 226, 228)), Color(0, 0, 0, 0));   // primary at 8%
+            SetTextColor(mem, on ? ACCENT : SECONDARY);
+            SelectObject(mem, fTabIcon); RECT ir = {x, 6, x + TAB_W, 30}; DrawTextW(mem, &TABS[i].icon, 1, &ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(mem, fTab); RECT tr = {x, 31, x + TAB_W, 47}; DrawTextW(mem, TABS[i].title, -1, &tr, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        if (GetFocus() == h && _tabKeys) { RECT fr = {sel * (TAB_W + TAB_GAP) + 2, 2, sel * (TAB_W + TAB_GAP) + TAB_W - 2, TAB_H - 2}; DrawFocusRect(mem, &fr); }
+        BitBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY); SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); EndPaint(h, &ps); return 0; }
+    case WM_LBUTTONDOWN: _tabKeys = false; SetFocus(h); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONUP: { int x = GET_X_LPARAM(l), i = x / (TAB_W + TAB_GAP); if (x - i * (TAB_W + TAB_GAP) < TAB_W) select(i); return 0; }
+    case WM_KEYDOWN:   // the focus rectangle shows while the arrows are used, not after a click (like the Mac's buttons)
+        if (w == VK_LEFT || w == VK_RIGHT) { _tabKeys = true; select(sel + (w == VK_LEFT ? -1 : 1)); InvalidateRect(h, nullptr, FALSE); }
+        return 0;
+    case WM_GETDLGCODE: return DLGC_WANTARROWS;
+    case WM_SETFOCUS: InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_KILLFOCUS: InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, IDC_HAND)); return TRUE;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+// A remove button (SF Symbol minus.circle): a gray circle with a minus; BN_CLICKED to the parent.
+static LRESULT CALLBACK minusProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    switch (m) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT rc; GetClientRect(h, &rc);
+        HBRUSH bg = CreateSolidBrush(GROUP); FillRect(dc, &rc, bg); DeleteObject(bg);
+        Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias);
+        bool down = GetPropW(h, L"vkdown") != nullptr; Color c = gp(down ? TEXT : SECONDARY);
+        float d = std::min(rc.right, rc.bottom) - 3.0f, x = (rc.right - d) / 2, y = (rc.bottom - d) / 2;
+        Pen p(c, 1.3f); g.DrawEllipse(&p, x, y, d, d); g.DrawLine(&p, x + d * 0.28f, y + d / 2, x + d * 0.72f, y + d / 2);
+        EndPaint(h, &ps); return 0; }
+    case WM_LBUTTONDOWN: SetPropW(h, L"vkdown", (HANDLE)1); SetCapture(h); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONUP: {
+        bool was = GetPropW(h, L"vkdown") != nullptr; RemovePropW(h, L"vkdown"); ReleaseCapture(); InvalidateRect(h, nullptr, FALSE);
+        RECT rc; GetClientRect(h, &rc); POINT p = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (was && PtInRect(&rc, p)) SendMessageW(GetParent(h), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(h), BN_CLICKED), (LPARAM)h);
+        return 0; }
+    case WM_ERASEBKGND: return 1;
+    case WM_SETCURSOR: SetCursor(LoadCursor(nullptr, IDC_HAND)); return TRUE;
+    case WM_NCDESTROY: RemovePropW(h, L"vkdown"); break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 // (?) tip: a small circle with a question mark; hover shows the tip, click shows it as a popup.
 static LRESULT CALLBACK tipProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
@@ -287,7 +371,7 @@ static LRESULT CALLBACK tipProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 static void registerClasses(HINSTANCE inst) {
     static bool done = false; if (done) return; done = true;
-    struct { const wchar_t* name; WNDPROC proc; } cls[] = {{L"VikeyToggle", toggleProc}, {L"VikeySegmented", segProc}, {L"VikeyHotkey", hotkeyProc}, {L"VikeyTip", tipProc}, {L"VikeyButton", buttonProc}};
+    struct { const wchar_t* name; WNDPROC proc; } cls[] = {{L"VikeyToggle", toggleProc}, {L"VikeySegmented", segProc}, {L"VikeyHotkey", hotkeyProc}, {L"VikeyTip", tipProc}, {L"VikeyButton", buttonProc}, {L"VikeyTabs", tabsProc}, {L"VikeyMinus", minusProc}};
     for (auto& c : cls) { WNDCLASSW wc = {}; wc.lpfnWndProc = c.proc; wc.hInstance = inst; wc.lpszClassName = c.name; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); RegisterClassW(&wc); }
 }
 static HWND makeChild(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT f = nullptr) {
@@ -302,14 +386,44 @@ static HWND makeRecorder(HWND parent, const wchar_t* pref, bool modsOnly, int va
 static void startRecording(HWND c) { if (Recorder* r = rec(c)) { SetFocus(c); r->recording = true; InvalidateRect(c, nullptr, FALSE); } }
 static void destroyChildren(HWND h) { std::vector<HWND> kids; for (HWND c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) kids.push_back(c); for (HWND c : kids) DestroyWindow(c); }
 
-// ---- main window -----------------------------------------------------------------------------
+// ---- main window (MainView.swift) -------------------------------------------------------------------
+// Vikey's one window: the language switch on top, the hotkey hint, then icon tabs (Chung, Tự chuyển, Gõ tiếng Việt,
+// Emoji, Loại trừ) and the selected tab's settings in rounded groups. The window fits each tab and reopens on the last
+// one ("MainWindowTab"); taller than the screen (a long list of excluded apps), it stops at the screen's edge and the
+// page scrolls (#51).
 enum { C_SEG = 200, C_HOTKEY, C_BEEP, C_AUTO, C_PAUSE, C_SMART, C_SITE, C_MARK, C_SPELL, C_RESTORE, C_LOGIN, C_UPDATE, C_LOGKEYS, C_EMOJI, C_EMOJIKEY, C_FEEDBACK, C_STYLE,
-       L_REFRESH = 300, L_OPEN, L_CLEAR, A_LINK = 400, O_BACK = 500, O_NEXT, O_REC, O_BEEP, O_EMOJI, O_EMOJIKEY, O_EDIT = 520 };
+       C_TEEN, C_TABS, C_EXCL_ADD, C_EXCL_DEFAULTS,
+       L_REFRESH = 300, L_OPEN, L_CLEAR, A_LINK = 400, O_BACK = 500, O_NEXT, O_REC, O_BEEP, O_EMOJI, O_EMOJIKEY, O_EDIT = 520, C_EXCL_REMOVE = 600 };
 static const UINT WM_REBUILD = WM_APP + 20;
-static HWND _win, _seg, _hint, _logWin, _logList, _logSummary, _logGrid, _aboutWin, _onbWin, _ackWin, _tooltip;
+static HWND _win, _seg, _hint, _tabs, _exclNote, _logWin, _logList, _logSummary, _logGrid, _aboutWin, _onbWin, _ackWin, _tooltip;
 static std::map<int, HWND> _ctl;
 struct Group { int top, bottom; }; static std::vector<Group> _groups; static std::vector<std::pair<int, std::wstring>> _titles;   // y, title
 static std::vector<int> _seps;
+static int _tab = 0;                 // index into TABS
+static int _scroll = 0, _contentH = 0;   // the page's scroll offset and height (pixels)
+struct AppIcon { int y; HICON icon; }; static std::vector<AppIcon> _exclIcons;   // the excluded apps' icons, drawn by paintMain (owned by _exclApps)
+static std::vector<std::wstring> _exclShown;   // the excluded entries listed, in the order of their remove buttons
+// The excluded apps that are installed, found on a worker: finding them reads the Start menu's shortcuts, and one can
+// point at a slow network share, while this thread also runs the keyboard hook. The page shows the last ones found.
+struct ExclApp { std::wstring entry, path, name; HICON icon; };
+static std::vector<ExclApp> _exclApps;
+static const UINT WM_EXCLAPPS = WM_APP + 31;   // a look finished: wParam = its generation, lParam = new std::vector<ExclApp>
+static unsigned _exclGeneration = 0;           // the latest look; a slower earlier one must not overwrite it
+static void freeExclApps(std::vector<ExclApp>& apps) { for (auto& a : apps) if (a.icon) DestroyIcon(a.icon); apps.clear(); }
+static void lookForInstalled(bool again) {   // again: the tab opened, so look on disk again (an app may have been installed)
+    unsigned gen = ++_exclGeneration; HWND win = _win; std::vector<std::wstring> entries = excluded::all();
+    std::thread([gen, win, entries, again] {
+        if (again) excluded::refreshInstalled();
+        auto* apps = new std::vector<ExclApp>();
+        for (auto& e : entries) {   // installed apps only; the others stay excluded in case they get installed
+            std::wstring path = excluded::installedPath(e); if (path.empty()) continue;
+            HICON ic = nullptr; PrivateExtractIconsW(path.c_str(), 0, 18, 18, &ic, nullptr, 1, 0);
+            apps->push_back({e, path, excluded::displayName(path), ic});
+        }
+        if (!PostMessageW(win, WM_EXCLAPPS, gen, (LPARAM)apps)) { freeExclApps(*apps); delete apps; }   // the window closed meanwhile
+    }).detach();
+}
+static std::deque<std::wstring> _tipTexts;     // tooltip strings made at run time (the tooltip keeps a pointer)
 
 static HWND child(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id, HFONT f = nullptr) { return makeChild(_win, cls, text, style, x, y, w, h, id, f); }
 static void addTip(HWND tip, const wchar_t* text) {
@@ -338,87 +452,237 @@ static HWND recorderRow(const wchar_t* label, const wchar_t* tip, const wchar_t*
     HWND c = makeRecorder(_win, pref, modsOnly, value, W - MARGIN - 16 - 134, _y + (ROW - 28) / 2, 134, 28, id, GROUP);
     _ctl[id] = c; _y += ROW; return c;
 }
+static HWND comboRow(const wchar_t* label, const wchar_t* tip, int id, int cw, std::initializer_list<const wchar_t*> items, int selected) {
+    HWND c = row(label, tip, L"COMBOBOX", id, cw, 200, CBS_DROPDOWNLIST | WS_TABSTOP);
+    for (const wchar_t* t : items) SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)t);
+    SendMessageW(c, CB_SETCURSEL, selected, 0);
+    SetWindowPos(c, nullptr, W - MARGIN - 16 - cw, _y - ROW + 4, cw, 200, SWP_NOZORDER);
+    return c;
+}
 
+static bool hasCtl(int id) { auto it = _ctl.find(id); return it != _ctl.end() && it->second; }
 static void refreshEnabled() {
-    EnableWindow(_ctl[C_PAUSE], toggleOn(_ctl[C_AUTO]));
-    EnableWindow(_ctl[C_SITE], toggleOn(_ctl[C_SMART]));
-    EnableWindow(_ctl[C_RESTORE], toggleOn(_ctl[C_SPELL]));
+    if (hasCtl(C_AUTO) && hasCtl(C_PAUSE)) EnableWindow(_ctl[C_PAUSE], toggleOn(_ctl[C_AUTO]));
+    if (hasCtl(C_SMART) && hasCtl(C_SITE)) EnableWindow(_ctl[C_SITE], toggleOn(_ctl[C_SMART]));
+    if (hasCtl(C_SPELL) && hasCtl(C_RESTORE)) EnableWindow(_ctl[C_RESTORE], toggleOn(_ctl[C_SPELL]));
 }
 static void setHint() { if (_hint) SetWindowTextW(_hint, (L"Bấm " + hotkeyDisplay(currentHotkey()) + L" để chuyển").c_str()); }
+/// Same key and modifiers: the beep bit and the default's legacy high bits (0x7A000206) don't count (Hotkey.sameKeys).
+static bool sameKeys(int a, int b) { return (a & 0xFFF) == (b & 0xFFF); }
 
 static void paintMain(HWND h) {
     PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); RECT rc; GetClientRect(h, &rc);
     HBRUSH bg = CreateSolidBrush(BG); FillRect(dc, &rc, bg); DeleteObject(bg);
     Graphics g(dc); g.SetSmoothingMode(SmoothingModeAntiAlias);
-    for (auto& gr : _groups) roundRect(g, RectF((float)MARGIN, (float)gr.top, (float)(W - 2 * MARGIN), (float)(gr.bottom - gr.top)), RADIUS, gp(GROUP), gp(BORDER));
-    Pen sep(gp(SEP), 1); for (int y : _seps) g.DrawLine(&sep, MARGIN + 16, y, W - MARGIN - 16, y);
+    int dy = -_scroll;   // everything on the page scrolls, the header too (ScrollView { page })
+    for (auto& gr : _groups) roundRect(g, RectF((float)MARGIN, (float)(gr.top + dy), (float)(W - 2 * MARGIN), (float)(gr.bottom - gr.top)), RADIUS, gp(GROUP), gp(BORDER));
+    Pen sep(gp(SEP), 1); for (int y : _seps) g.DrawLine(&sep, MARGIN + 16, y + dy, W - MARGIN - 16, y + dy);
     SetBkMode(dc, TRANSPARENT); SetTextColor(dc, TEXT);
-    SelectObject(dc, fBodyBold); for (auto& t : _titles) { RECT r = {MARGIN + 16, t.first + 4, W, t.first + 26}; DrawTextW(dc, t.second.c_str(), -1, &r, DT_LEFT | DT_SINGLELINE); }
+    SelectObject(dc, fBodyBold); for (auto& t : _titles) { RECT r = {MARGIN + 16, t.first + 4 + dy, W, t.first + 26 + dy}; DrawTextW(dc, t.second.c_str(), -1, &r, DT_LEFT | DT_SINGLELINE); }
+    for (auto& a : _exclIcons) if (a.icon) DrawIconEx(dc, MARGIN + 16, a.y + dy, a.icon, 18, 18, 0, nullptr, DI_NORMAL);
     // header: icon, wordmark
     HICON icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP), IMAGE_ICON, 44, 44, LR_DEFAULTCOLOR);
-    if (icon) { DrawIconEx(dc, MARGIN, 14, icon, 44, 44, 0, nullptr, DI_NORMAL); DestroyIcon(icon); }
-    drawWordmark(dc, fWordmark, MARGIN + 56, 9);
+    if (icon) { DrawIconEx(dc, MARGIN, 14 + dy, icon, 44, 44, 0, nullptr, DI_NORMAL); DestroyIcon(icon); }
+    drawWordmark(dc, fWordmark, MARGIN + 56, 9 + dy);
     EndPaint(h, &ps);
 }
 
-static void buildMain() {
+static void scrollTo(int pos) {
+    RECT rc; GetClientRect(_win, &rc);
+    pos = std::max(0, std::min(pos, std::max(0, _contentH - (int)rc.bottom)));
+    if (pos == _scroll) return;
+    ScrollWindowEx(_win, 0, _scroll - pos, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
+    _scroll = pos; SetScrollPos(_win, SB_VERT, pos, TRUE);
+    UpdateWindow(_win);
+}
+/// Sizes the window to the page (keeping its top edge), no taller than the screen: the page scrolls past that.
+static void fitWindow(int keepScroll) {
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    MONITORINFO mi = {sizeof(mi)}; GetMonitorInfoW(MonitorFromWindow(_win, MONITOR_DEFAULTTONEAREST), &mi); RECT a = mi.rcWork;
+    RECT fr = {0, 0, W, _contentH}; AdjustWindowRectEx(&fr, style, FALSE, 0);
+    int frameH = (fr.bottom - fr.top) - _contentH;
+    bool scroll = fr.bottom - fr.top > a.bottom - a.top;
+    int clientH = scroll ? (a.bottom - a.top) - frameH : _contentH;
+    int width = (fr.right - fr.left) + (scroll ? GetSystemMetrics(SM_CXVSCROLL) : 0), height = clientH + frameH;
+    ShowScrollBar(_win, SB_VERT, scroll);
+    RECT wr; GetWindowRect(_win, &wr); int top = wr.top;
+    if (top + height > a.bottom) top = std::max((int)a.top, (int)a.bottom - height);   // grown past the bottom of the screen: move up
+    SetWindowPos(_win, nullptr, wr.left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (scroll) {
+        SCROLLINFO si = {sizeof(si), SIF_RANGE | SIF_PAGE | SIF_POS, 0, _contentH - 1, (UINT)clientH, 0}; SetScrollInfo(_win, SB_VERT, &si, TRUE);
+        scrollTo(keepScroll);
+    }
+    RedrawWindow(_win, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);   // a rebuilt combo box kept stale pixels
+}
+
+static void buildExcludedRows() {
+    beginGroup(nullptr);
+    // broken between its sentences' parts when they fit (no "Phím / chuyển" split), else wrapped as it comes
+    static const wchar_t* PARTS[] = {L"Trong các ứng dụng này Vikey không gõ tiếng Việt", L"và không tự chuyển (hợp với phần mềm điều khiển máy từ xa).", L"Phím chuyển Anh/Việt vẫn dùng được."};
+    int nw = W - 2 * MARGIN - 32;
+    std::wstring note; bool fits = true; HDC dc = GetDC(_win);
+    for (auto p : PARTS) { if (!note.empty()) note += L"\n"; note += p; if (textWidth(dc, fCallout, p) > nw) fits = false; }
+    ReleaseDC(_win, dc);
+    if (!fits) { note.clear(); for (auto p : PARTS) { if (!note.empty()) note += L" "; note += p; } }
+    int nh = textHeight(fCallout, note, nw);
+    _exclNote = child(L"STATIC", note.c_str(), SS_LEFT | SS_NOPREFIX, MARGIN + 16, _y + 9, nw, nh, 0, fCallout);
+    _y += nh + 18;
+    _exclShown.clear();
+    std::vector<std::wstring> list = excluded::all();
+    for (auto& a : _exclApps) {
+        if (std::find(list.begin(), list.end(), a.entry) == list.end()) continue;   // removed since the last look
+        const std::wstring& e = a.entry; const std::wstring& path = a.path; const std::wstring& name = a.name;
+        int i = (int)_exclShown.size(); _exclShown.push_back(e);
+        _seps.push_back(_y);
+        _exclIcons.push_back({_y + (ROW - 18) / 2, a.icon});
+        child(L"STATIC", name.c_str(), SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, MARGIN + 16 + 18 + 8, _y + (ROW - 20) / 2, W - 2 * MARGIN - 32 - 26 - 30, 20, 0, fBody);
+        HWND minus = child(L"VikeyMinus", L"", 0, W - MARGIN - 16 - 20, _y + (ROW - 20) / 2, 20, 20, C_EXCL_REMOVE + i);
+        _tipTexts.push_back(L"Bỏ " + name + L"\n" + path); addTip(minus, _tipTexts.back().c_str());
+        _y += ROW;
+    }
+    _seps.push_back(_y);
+    HWND add = child(L"VikeyButton", L"Thêm ứng dụng", WS_TABSTOP, MARGIN + 16, _y + (ROW + 6 - 26) / 2, 150, 26, C_EXCL_ADD); setBg(add, GROUP); SetPropW(add, L"vkmenu", (HANDLE)1);
+    HWND def = child(L"VikeyButton", L"Mặc định", WS_TABSTOP, W - MARGIN - 16 - 96, _y + (ROW + 6 - 26) / 2, 96, 26, C_EXCL_DEFAULTS); setBg(def, GROUP);
+    _ctl[C_EXCL_ADD] = add; _ctl[C_EXCL_DEFAULTS] = def;
+    _y += ROW + 6;
+    endGroup();
+}
+
+static void buildMain(bool keepScroll = true) {
+    int keep = keepScroll ? _scroll : 0;
+    _scroll = 0;   // the page is laid out unscrolled, then scrolled back
     destroyChildren(_win);
     if (_tooltip) { DestroyWindow(_tooltip); _tooltip = nullptr; }
-    _groups.clear(); _titles.clear(); _seps.clear(); _ctl.clear();
+    _groups.clear(); _titles.clear(); _seps.clear(); _ctl.clear(); _exclIcons.clear(); _tipTexts.clear(); _exclNote = nullptr;
     // header
     _hint = child(L"STATIC", L"", SS_LEFT, MARGIN + 56, 43, 220, 18, 0, fSmall); setHint();   // under the wordmark's descender (the y was cut)
     _seg = child(L"VikeySegmented", L"", 0, W - MARGIN - 164, 22, 164, 30, C_SEG); languageChanged(core::language());
-    _y = 70;
+    _tabs = child(L"VikeyTabs", L"", WS_TABSTOP, (W - TABS_W) / 2, 74, TABS_W, TAB_H, C_TABS); SetWindowLongPtrW(_tabs, GWLP_USERDATA, _tab);
+    _y = 74 + TAB_H + 14;
     int hk = currentHotkey();
-    beginGroup(nullptr);
-    recorderRow(L"Phím chuyển Anh/Việt", L"Bấm tổ hợp phím này để chuyển giữa tiếng Việt và tiếng Anh. Bấm vào ô để đặt phím khác.", L"SwitchKeyStatus", true, hk, C_HOTKEY);
-    toggleRow(L"Âm báo khi chuyển", L"Phát một âm ngắn mỗi lần bạn bấm phím chuyển Anh/Việt: lên giọng khi sang tiếng Việt, xuống giọng khi sang tiếng Anh.", C_BEEP, HAS_BEEP(hk) != 0);
-    endGroup();
-    beginGroup(L"Tự chuyển");
-    toggleRow(L"Tự chuyển Anh/Việt", L"Gõ một từ tiếng Anh khi đang ở tiếng Việt (hoặc ngược lại), Vikey tự sửa từ đó và chuyển chế độ. Bấm Xoá ngay sau đó để hoàn tác.", C_AUTO, prefs::getInt(L"AutoSwitchByTyping", 1) != 0);
-    toggleRow(L"Tạm dừng 5 giây", L"Khi bạn tự bấm chuyển Anh/Việt, Vikey không tự chuyển trong 5 giây, để giữ đúng lựa chọn của bạn.", C_PAUSE, prefs::getInt(L"PauseAutoAfterManual", 1) != 0);
-    toggleRow(L"Nhớ theo ứng dụng", L"Vikey nhớ bạn dùng tiếng Anh hay tiếng Việt ở mỗi ứng dụng và tự chuyển lại khi bạn quay về ứng dụng đó.", C_SMART, prefs::getInt(L"UseSmartSwitchKey", 1) != 0);
-    toggleRow(L"Nhớ theo trang web", L"Trong Chrome, Edge, Brave, Vivaldi, Opera, Firefox: nhớ tiếng Anh hay tiếng Việt cho từng trang web. Chỉ đọc địa chỉ tab đang mở, ngay trên máy bạn.", C_SITE, prefs::getInt(L"SmartSwitchPerSite", 1) != 0);
-    endGroup();
-    beginGroup(L"Gõ tiếng Việt");
-    HWND style = row(L"Kiểu gõ", L"Telex: [ ra ơ, ] ra ư, w ra ư. Telex đơn giản 1: [ ] là dấu ngoặc, w đứng riêng vẫn là w. Telex đơn giản 2: [ ] là dấu ngoặc, w vẫn ra ư. Cả ba kiểu đều gõ uw, ow, aw ra ư, ơ, ă.", L"COMBOBOX", C_STYLE, 150, 200, CBS_DROPDOWNLIST | WS_TABSTOP);
-    for (const wchar_t* t : {L"Telex", L"Telex đơn giản 1", L"Telex đơn giản 2"}) SendMessageW(style, CB_ADDSTRING, 0, (LPARAM)t);
-    SendMessageW(style, CB_SETCURSEL, std::min(2, std::max(0, prefs::getInt(L"TelexStyle", 0))), 0);
-    SetWindowPos(style, nullptr, W - MARGIN - 16 - 150, _y - ROW + 4, 150, 200, SWP_NOZORDER);
-    HWND mark = row(L"Đặt dấu", L"Vị trí dấu thanh với oa, oe, uy: kiểu mới (hoà, thuý) hoặc kiểu cũ (hòa, thúy).", L"COMBOBOX", C_MARK, 130, 200, CBS_DROPDOWNLIST | WS_TABSTOP);
-    SendMessageW(mark, CB_ADDSTRING, 0, (LPARAM)L"hoà, thuý"); SendMessageW(mark, CB_ADDSTRING, 0, (LPARAM)L"hòa, thúy"); SendMessageW(mark, CB_SETCURSEL, prefs::getInt(L"ModernOrthography", 1) ? 0 : 1, 0);
-    SetWindowPos(mark, nullptr, W - MARGIN - 16 - 130, _y - ROW + 4, 130, 200, SWP_NOZORDER);
-    toggleRow(L"Kiểm tra chính tả", L"Chỉ bỏ dấu khi từ đang gõ đúng quy tắc chính tả tiếng Việt.", C_SPELL, prefs::getInt(L"Spelling", 1) != 0);
-    toggleRow(L"Trả lại phím khi sai", L"Khi gõ xong một từ sai chính tả tiếng Việt, Vikey trả lại đúng các phím bạn đã gõ.", C_RESTORE, prefs::getInt(L"RestoreIfInvalidWord", 1) != 0);
-    endGroup();
-    beginGroup(nullptr);
-    bool emojiOn = prefs::getInt(L"EmojiPicker", 0) != 0;
-    toggleRow(L"Bảng emoji", L"Bấm phím tắt để mở bảng emoji ở giữa màn hình. Tìm bằng tiếng Việt hoặc tiếng Anh, gõ Telex vẫn tìm được: \"ngựa\", \"horse\" đều ra 🐴. Enter để chèn, Esc để đóng.", C_EMOJI, emojiOn);
-    HWND emojiRec = nullptr; int emojiKey = prefs::getInt(L"EmojiHotkey", 0);
-    if (emojiOn) emojiRec = recorderRow(L"Phím mở bảng emoji", L"Một phím kèm Ctrl, Alt hoặc Win, ví dụ Ctrl+Alt+E. Bấm vào ô để đặt phím khác.", L"EmojiHotkey", false, emojiKey, C_EMOJIKEY);
-    endGroup();
-    beginGroup(nullptr);
-    toggleRow(L"Mở Vikey khi đăng nhập", L"Tự mở Vikey mỗi khi bạn đăng nhập vào Windows.", C_LOGIN, prefs::launchAtLogin());
-    toggleRow(L"Tự động cập nhật", L"Mỗi ngày Vikey kiểm tra bản mới trên vikey.app, tự tải về và cài khi bạn thoát Vikey hoặc tắt máy.", C_UPDATE, prefs::getInt(L"AutoUpdate", 1) != 0);
-    HWND fb = row(L"Góp ý", L"Báo lỗi hoặc góp ý cho Vikey: mở trang vikey.app/feedback trong trình duyệt.", L"VikeyButton", C_FEEDBACK, 120, 26, WS_TABSTOP);
-    SetWindowTextW(fb, L"Gửi góp ý…"); setBg(fb, GROUP);
-    endGroup();
+    switch (_tab) {
+    case 1:   // Tự chuyển
+        beginGroup(nullptr);
+        toggleRow(L"Tự chuyển Anh/Việt", L"Gõ một từ tiếng Anh khi đang ở tiếng Việt (hoặc ngược lại), Vikey tự sửa từ đó và chuyển chế độ. Bấm Xoá ngay sau đó để hoàn tác.", C_AUTO, prefs::getInt(L"AutoSwitchByTyping", 1) != 0);
+        toggleRow(L"Tạm dừng 5 giây", L"Khi bạn tự bấm chuyển Anh/Việt, Vikey không tự chuyển trong 5 giây, để giữ đúng lựa chọn của bạn.", C_PAUSE, prefs::getInt(L"PauseAutoAfterManual", 1) != 0);
+        toggleRow(L"Nhớ theo ứng dụng", L"Vikey nhớ bạn dùng tiếng Anh hay tiếng Việt ở mỗi ứng dụng và tự chuyển lại khi bạn quay về ứng dụng đó.", C_SMART, prefs::getInt(L"UseSmartSwitchKey", 1) != 0);
+        toggleRow(L"Nhớ theo trang web", L"Trong Chrome, Edge, Brave, Vivaldi, Opera, Firefox: nhớ tiếng Anh hay tiếng Việt cho từng trang web. Chỉ đọc địa chỉ tab đang mở, ngay trên máy bạn.", C_SITE, prefs::getInt(L"SmartSwitchPerSite", 1) != 0);
+        endGroup();
+        break;
+    case 2:   // Gõ tiếng Việt
+        beginGroup(nullptr);
+        comboRow(L"Kiểu gõ", L"Telex: [ ra ơ, ] ra ư, w ra ư. Telex đơn giản 1: [ ] là dấu ngoặc, w đứng riêng vẫn là w. Telex đơn giản 2: [ ] là dấu ngoặc, w vẫn ra ư. Cả ba kiểu đều gõ uw, ow, aw ra ư, ơ, ă.",
+                 C_STYLE, 150, {L"Telex", L"Telex đơn giản 1", L"Telex đơn giản 2"}, std::min(2, std::max(0, prefs::getInt(L"TelexStyle", 0))));
+        comboRow(L"Đặt dấu", L"Vị trí dấu thanh với oa, oe, uy: kiểu mới (hoà, thuý) hoặc kiểu cũ (hòa, thúy).", C_MARK, 130, {L"hoà, thuý", L"hòa, thúy"}, prefs::getInt(L"ModernOrthography", 1) ? 0 : 1);
+        toggleRow(L"Kiểm tra chính tả", L"Chỉ bỏ dấu khi từ đang gõ đúng quy tắc chính tả tiếng Việt.", C_SPELL, prefs::getInt(L"Spelling", 1) != 0);
+        toggleRow(L"Trả lại phím khi sai", L"Khi gõ xong một từ sai chính tả tiếng Việt, Vikey trả lại đúng các phím bạn đã gõ.", C_RESTORE, prefs::getInt(L"RestoreIfInvalidWord", 1) != 0);
+        toggleRow(L"Chính tả teencode", L"Giữ các từ kiểu chat như zui zẻ, zậy, dzô, gòy, thík, bíe thay vì trả lại phím. Chỉ những từ teencode quen thuộc, nên từ tiếng Anh như zero, look vẫn giữ nguyên.", C_TEEN, prefs::getInt(L"Teencode", 1) != 0);
+        endGroup();
+        break;
+    case 3: {   // Emoji
+        beginGroup(nullptr);
+        bool emojiOn = prefs::getInt(L"EmojiPicker", 0) != 0;
+        toggleRow(L"Bảng emoji", L"Bấm phím tắt để mở bảng emoji ở giữa màn hình. Tìm bằng tiếng Việt hoặc tiếng Anh, gõ Telex vẫn tìm được: \"ngựa\", \"horse\" đều ra 🐴. Enter để chèn, Esc để đóng.", C_EMOJI, emojiOn);
+        HWND emojiRec = nullptr; int emojiKey = prefs::getInt(L"EmojiHotkey", 0);
+        if (emojiOn) emojiRec = recorderRow(L"Phím mở bảng emoji", L"Một phím kèm Ctrl, Alt hoặc Win, ví dụ Ctrl+Alt+E. Bấm vào ô để đặt phím khác.", L"EmojiHotkey", false, emojiKey, C_EMOJIKEY);
+        endGroup();
+        if (emojiRec && emojiKey == 0 && GetForegroundWindow() == _win) startRecording(emojiRec);   // first time the feature is turned on here: record right away
+        break; }
+    case 4:   // Loại trừ
+        buildExcludedRows();
+        break;
+    default:   // Chung
+        beginGroup(nullptr);
+        recorderRow(L"Phím chuyển Anh/Việt", L"Bấm tổ hợp phím này để chuyển giữa tiếng Việt và tiếng Anh. Bấm vào ô để đặt phím khác.", L"SwitchKeyStatus", true, hk, C_HOTKEY);
+        toggleRow(L"Âm báo khi chuyển", L"Phát một âm ngắn mỗi lần bạn bấm phím chuyển Anh/Việt: lên giọng khi sang tiếng Việt, xuống giọng khi sang tiếng Anh.", C_BEEP, HAS_BEEP(hk) != 0);
+        endGroup();
+        beginGroup(nullptr);
+        toggleRow(L"Mở Vikey khi đăng nhập", L"Tự mở Vikey mỗi khi bạn đăng nhập vào Windows.", C_LOGIN, prefs::launchAtLogin());
+        toggleRow(L"Tự động cập nhật", L"Mỗi ngày Vikey kiểm tra bản mới trên vikey.app, tự tải về và cài khi bạn thoát Vikey hoặc tắt máy.", C_UPDATE, prefs::getInt(L"AutoUpdate", 1) != 0);
+        { HWND fb = row(L"Góp ý", L"Báo lỗi hoặc góp ý cho Vikey: mở trang vikey.app/feedback trong trình duyệt.", L"VikeyButton", C_FEEDBACK, 120, 26, WS_TABSTOP);
+          SetWindowTextW(fb, L"Gửi góp ý…"); setBg(fb, GROUP); }
+        endGroup();
+        break;
+    }
+    _y += 8 - GAP;   // the page ends 8 below the last group (Mac: .padding(.bottom, 8))
+    _contentH = _y;
     refreshEnabled();
-    RECT wr = {0, 0, W, _y}; AdjustWindowRectEx(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE, 0);
-    SetWindowPos(_win, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    RedrawWindow(_win, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);   // a rebuilt combo box kept stale pixels
-    if (emojiRec && emojiKey == 0 && GetForegroundWindow() == _win) startRecording(emojiRec);   // first time the feature is turned on here: record right away
+    fitWindow(keep);
+}
+
+static void selectTab(int i) {
+    _tab = i; prefs::setString(L"MainWindowTab", TABS[i].id);
+    if (i == 4) lookForInstalled(true);   // look again for the installed apps each time the tab opens
+    buildMain(false);
+    HWND f = GetFocus(); if (_tabs && (!f || f == _win)) SetFocus(_tabs);   // the tabs keep the focus, unless a recorder started recording
+}
+
+/// "Thêm ứng dụng": the apps with a window open, then "Chọn ứng dụng khác…" (a file picker).
+static std::vector<std::wstring> pickApps(HWND owner) {
+    std::vector<std::wstring> out;
+    HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IFileOpenDialog* d = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
+        COMDLG_FILTERSPEC types[] = {{L"Ứng dụng", L"*.exe"}}; d->SetFileTypes(1, types);
+        d->SetTitle(L"Chọn ứng dụng mà Vikey không gõ tiếng Việt"); d->SetOkButtonLabel(L"Thêm");
+        DWORD o = 0; d->GetOptions(&o); d->SetOptions(o | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        wchar_t pf[MAX_PATH] = {0}; IShellItem* folder = nullptr;
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, 0, pf)) && SUCCEEDED(SHCreateItemFromParsingName(pf, nullptr, IID_PPV_ARGS(&folder)))) { d->SetFolder(folder); folder->Release(); }
+        IShellItemArray* items = nullptr;
+        if (SUCCEEDED(d->Show(owner)) && SUCCEEDED(d->GetResults(&items))) {
+            DWORD n = 0; items->GetCount(&n);
+            for (DWORD i = 0; i < n; i++) {
+                IShellItem* it = nullptr; PWSTR path = nullptr;
+                if (SUCCEEDED(items->GetItemAt(i, &it)) && SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &path))) { out.push_back(path); CoTaskMemFree(path); }
+                if (it) it->Release();
+            }
+            items->Release();
+        }
+        d->Release();
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+    return out;
+}
+static void excludedChanged() { core::reloadSettings(); lookForInstalled(false); buildMain(); }
+// "Thêm ứng dụng": the apps with a window open are found on a worker (their names come from the exes' version info,
+// on disk), then the menu opens.
+static const UINT WM_RUNNINGAPPS = WM_APP + 32;   // lParam = new std::vector<excluded::RunningApp>
+static bool _addMenuPending = false;
+static void findRunningApps() {
+    if (_addMenuPending) return;
+    _addMenuPending = true; HWND win = _win;
+    std::thread([win] {
+        auto* apps = new std::vector<excluded::RunningApp>(excluded::runningApps());
+        if (!PostMessageW(win, WM_RUNNINGAPPS, 0, (LPARAM)apps)) delete apps;   // the window closed meanwhile
+    }).detach();
+}
+static void showAddMenu(HWND button, const std::vector<excluded::RunningApp>& apps) {
+    HMENU m = CreatePopupMenu();
+    for (size_t i = 0; i < apps.size(); i++) { std::wstring t; for (wchar_t c : apps[i].name) { t += c; if (c == L'&') t += L'&'; } AppendMenuW(m, MF_STRING, 1000 + i, t.c_str()); }
+    if (!apps.empty()) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 999, L"Chọn ứng dụng khác…");
+    RECT r; GetWindowRect(button, &r);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, r.left, r.bottom + 2, 0, _win, nullptr);
+    DestroyMenu(m);
+    if (cmd >= 1000 && cmd - 1000 < (int)apps.size()) { excluded::add(apps[cmd - 1000].path); excludedChanged(); }
+    else if (cmd == 999) { auto picked = pickApps(_win); for (auto& p : picked) excluded::add(p); if (!picked.empty()) excludedChanged(); }
 }
 
 static LRESULT CALLBACK mainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: paintMain(h); return 0;
-    case WM_CTLCOLORSTATIC: { static HBRUSH bgBrush = CreateSolidBrush(BG), groupBrush = CreateSolidBrush(GROUP); SetBkMode((HDC)wp, TRANSPARENT); HWND c = (HWND)lp; SetTextColor((HDC)wp, c == _hint ? SECONDARY : TEXT); return (LRESULT)(c == _hint ? bgBrush : groupBrush); }
+    case WM_CTLCOLORSTATIC: {
+        static HBRUSH bgBrush = CreateSolidBrush(BG), groupBrush = CreateSolidBrush(GROUP);
+        SetBkMode((HDC)wp, TRANSPARENT); HWND c = (HWND)lp;
+        SetTextColor((HDC)wp, c == _hint || c == _exclNote ? SECONDARY : TEXT);
+        return (LRESULT)(c == _hint ? bgBrush : groupBrush); }
     case WM_COMMAND: {
         int id = LOWORD(wp); HWND c = (HWND)lp;
         auto flag = [&](const wchar_t* pref) { prefs::setInt(pref, toggleOn(c)); core::reloadSettings(); refreshEnabled(); };
+        if (id >= C_EXCL_REMOVE && id < C_EXCL_REMOVE + (int)_exclShown.size()) { excluded::remove(_exclShown[id - C_EXCL_REMOVE]); excludedChanged(); return 0; }
         switch (id) {
         case C_SEG: core::setLanguageByUser(GetWindowLongPtrW(_seg, GWLP_USERDATA) == 0 ? 1 : 0); break;
+        case C_TABS: selectTab((int)GetWindowLongPtrW(c, GWLP_USERDATA)); break;
         case C_HOTKEY: setHint(); break;
         case C_BEEP: { int hk = (currentHotkey() & ~0x8000) | (toggleOn(c) ? 0x8000 : 0); prefs::setInt(L"SwitchKeyStatus", hk); if (Recorder* r = rec(_ctl[C_HOTKEY])) r->value = hk; core::reloadSettings(); afterHotkeyChange(); break; }
         case C_AUTO: flag(L"AutoSwitchByTyping"); break;
@@ -429,15 +693,39 @@ static LRESULT CALLBACK mainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case C_MARK: if (HIWORD(wp) == CBN_SELCHANGE) { prefs::setInt(L"ModernOrthography", SendMessageW(c, CB_GETCURSEL, 0, 0) == 0 ? 1 : 0); core::reloadSettings(); } break;
         case C_SPELL: flag(L"Spelling"); break;
         case C_RESTORE: flag(L"RestoreIfInvalidWord"); break;
-        case C_EMOJI: prefs::setInt(L"EmojiPicker", toggleOn(c)); core::reloadSettings(); emoji::settingsChanged(); afterHotkeyChange(); break;
+        case C_TEEN: flag(L"Teencode"); break;
+        case C_EMOJI: {
+            bool on = toggleOn(c);
+            if (on && sameKeys(prefs::getInt(L"EmojiHotkey", 0), currentHotkey())) prefs::setInt(L"EmojiHotkey", 0);   // a collision left from before: record it again
+            prefs::setInt(L"EmojiPicker", on); core::reloadSettings(); emoji::settingsChanged(); afterHotkeyChange(); break; }
         case C_LOGIN: prefs::setLaunchAtLogin(toggleOn(c)); setToggle(c, prefs::launchAtLogin()); break;
         case C_UPDATE: prefs::setInt(L"AutoUpdate", toggleOn(c)); break;
         case C_FEEDBACK: ShellExecuteW(nullptr, L"open", L"https://vikey.app/feedback?platform=windows&v=" VIKEY_VERSION_W, nullptr, nullptr, SW_SHOWNORMAL); break;
+        case C_EXCL_ADD: findRunningApps(); break;
+        case C_EXCL_DEFAULTS: excluded::resetToDefaults(); excludedChanged(); break;
         }
         return 0; }
+    case WM_VSCROLL: {
+        RECT rc; GetClientRect(h, &rc); int s = _scroll;
+        switch (LOWORD(wp)) { case SB_LINEUP: s -= 30; break; case SB_LINEDOWN: s += 30; break; case SB_PAGEUP: s -= rc.bottom; break; case SB_PAGEDOWN: s += rc.bottom; break;
+                              case SB_THUMBTRACK: case SB_THUMBPOSITION: { SCROLLINFO si = {sizeof(si), SIF_TRACKPOS}; GetScrollInfo(h, SB_VERT, &si); s = si.nTrackPos; break; }
+                              case SB_TOP: s = 0; break; case SB_BOTTOM: s = _contentH; break; }
+        scrollTo(s); return 0; }
+    case WM_MOUSEWHEEL: scrollTo(_scroll - GET_WHEEL_DELTA_WPARAM(wp) * 60 / WHEEL_DELTA); return 0;
     case WM_REBUILD: buildMain(); return 0;
+    case WM_RUNNINGAPPS: {
+        auto* apps = (std::vector<excluded::RunningApp>*)lp; _addMenuPending = false;
+        if (_tab == 4 && _ctl.count(C_EXCL_ADD)) showAddMenu(_ctl[C_EXCL_ADD], *apps);
+        delete apps; return 0; }
+    case WM_EXCLAPPS: {
+        auto* apps = (std::vector<ExclApp>*)lp;
+        if ((unsigned)wp == _exclGeneration) { freeExclApps(_exclApps); _exclApps.swap(*apps); if (_tab == 4) buildMain(); }
+        freeExclApps(*apps); delete apps; return 0; }
     case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_DESTROY: if (_tooltip) DestroyWindow(_tooltip); _win = nullptr; _seg = nullptr; _hint = nullptr; _tooltip = nullptr; _ctl.clear(); _groups.clear(); _titles.clear(); _seps.clear(); return 0;
+    case WM_DESTROY:
+        if (_tooltip) DestroyWindow(_tooltip);
+        _win = nullptr; _seg = nullptr; _hint = nullptr; _tabs = nullptr; _exclNote = nullptr; _tooltip = nullptr; _scroll = 0; _addMenuPending = false;
+        _ctl.clear(); _groups.clear(); _titles.clear(); _seps.clear(); _exclIcons.clear(); _exclShown.clear(); _tipTexts.clear(); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -454,8 +742,13 @@ void showSettings(HINSTANCE inst, bool firstRun) {
     if (_win) { bringToFront(_win); return; }
     static bool reg = false;
     if (!reg) { WNDCLASSW wc = {}; wc.lpfnWndProc = mainProc; wc.hInstance = inst; wc.lpszClassName = L"VikeyMain"; wc.hbrBackground = nullptr; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_APP)); RegisterClassW(&wc); reg = true; }
-    _win = CreateWindowExW(0, L"VikeyMain", L"Vikey", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, 0, 0, W, 600, nullptr, nullptr, inst, nullptr);
-    buildMain();
+    // made on the pointer's screen, so the page is fitted to that screen's height (then centred on it)
+    POINT p; GetCursorPos(&p); MONITORINFO mi = {sizeof(mi)}; GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mi);
+    _win = CreateWindowExW(0, L"VikeyMain", L"Vikey", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN, mi.rcWork.left, mi.rcWork.top, W, 600, nullptr, nullptr, inst, nullptr);
+    std::wstring t = prefs::getString(L"MainWindowTab", L"general"); _tab = 0;   // reopens on the last tab
+    for (int i = 0; i < TAB_COUNT; i++) if (t == TABS[i].id) _tab = i;
+    if (_tab == 4) lookForInstalled(true);
+    buildMain(false);
     centerOnMouseScreen(_win);   // Tony: open in the middle of the screen (Mac 1.0.16/1.0.18)
     bringToFront(_win);
 }
@@ -633,7 +926,8 @@ static LRESULT CALLBACK onbProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case O_NEXT: if (_step == S_EMOJI) { prefs::setInt(L"OnboardingDone", 1); DestroyWindow(h); } else onbGo(_step + 1); break;
         case O_REC: InvalidateRect(h, nullptr, FALSE); if (_win) PostMessageW(_win, WM_REBUILD, 0, 0); break;
         case O_BEEP: { int hk = (currentHotkey() & ~0x8000) | (toggleOn(c) ? 0x8000 : 0); prefs::setInt(L"SwitchKeyStatus", hk); core::reloadSettings(); if (_win) PostMessageW(_win, WM_REBUILD, 0, 0); break; }
-        case O_EMOJI: prefs::setInt(L"EmojiPicker", toggleOn(c)); core::reloadSettings(); emoji::settingsChanged(); PostMessageW(h, WM_REBUILD, 0, 0); if (_win) PostMessageW(_win, WM_REBUILD, 0, 0); break;
+        case O_EMOJI: if (toggleOn(c) && (prefs::getInt(L"EmojiHotkey", 0) & 0xFFF) == (currentHotkey() & 0xFFF)) prefs::setInt(L"EmojiHotkey", 0);   // a collision left from before: record it again
+            prefs::setInt(L"EmojiPicker", toggleOn(c)); core::reloadSettings(); emoji::settingsChanged(); PostMessageW(h, WM_REBUILD, 0, 0); if (_win) PostMessageW(_win, WM_REBUILD, 0, 0); break;
         case O_EMOJIKEY: PostMessageW(h, WM_REBUILD, 0, 0); break;
         }
         return 0; }
@@ -817,9 +1111,54 @@ static Period sumStats(int days) {   // TLStat_<day>_<name> registry values
         std::wstring n = name; if (n.rfind(L"TLStat_", 0) != 0 || type != REG_DWORD) continue; std::wstring day = n.substr(7, 10); if (day < from) continue; p.c[n.substr(18)] += (int)v; }
     RegCloseKey(h); return p;
 }
+struct LogRow { std::wstring time, place, title, detail; int kind; };   // kind: 0 word, 1 manual/undo (orange), 2 other (blue)
+static const UINT WM_LOGROWS = WM_APP + 30;   // a background read finished: wParam = its generation, lParam = new std::vector<LogRow>
+static unsigned _logGeneration = 0;           // the latest reload; a slower earlier one must not overwrite it
+/// The last `limit` events, reading only the end of the file (lines are a few hundred bytes; the log can be 20 MB).
+static std::vector<LogRow> readLogTail(const std::wstring& path, int limit) {
+    std::vector<LogRow> out;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return out;
+    LARGE_INTEGER size = {}; GetFileSizeEx(f, &size);
+    long long tail = (long long)limit * 1024;
+    // from one byte before the tail: everything up to the first newline is a partial line (or, when the tail starts right
+    // at a line, just that newline), so a whole record at the boundary is kept
+    long long start = size.QuadPart > tail ? size.QuadPart - tail - 1 : 0;
+    LARGE_INTEGER at; at.QuadPart = start; SetFilePointerEx(f, at, nullptr, FILE_BEGIN);
+    std::string data((size_t)(size.QuadPart - start), 0); DWORD got = 0;
+    if (!data.empty()) ReadFile(f, &data[0], (DWORD)data.size(), &got, nullptr);
+    CloseHandle(f); data.resize(got);
+    if (start > 0) { size_t nl = data.find('\n'); if (nl == std::string::npos) return out; data.erase(0, nl + 1); }
+    std::vector<std::string> lines; size_t a = 0;
+    while (a < data.size()) { size_t b = data.find('\n', a); if (b == std::string::npos) b = data.size(); if (b > a) lines.push_back(data.substr(a, b - a)); a = b + 1; }
+    for (auto li = lines.rbegin(); li != lines.rend() && (int)out.size() < limit; ++li) {
+        std::wstring j = fromUtf8(*li); if (j.empty() || j[0] != L'{') continue;
+        std::wstring e = jget(j, L"e"), to = jget(j, L"to") == L"vi" ? L"Tiếng Việt" : L"Anh", t = jget(j, L"t");
+        LogRow r; r.time = t.size() >= 19 ? t.substr(5, 14) : t; for (auto& ch : r.time) if (ch == L'T') ch = L' ';
+        std::wstring app = jget(j, L"app"), site = jget(j, L"site"); r.place = site.empty() ? app : app + L" · " + site;
+        if (e == L"word") { r.title = jget(j, L"lang") == L"vi" ? L"Từ (Việt)" : L"Từ (Anh)"; r.detail = jget(j, L"keys") + L"   [" + jget(j, L"end") + L"]"; }
+        else if (e == L"auto") { r.title = L"Tự chuyển → " + to; std::wstring rule = jget(j, L"rule"); r.detail = rule == L"vi_word_to_en" ? L"từ tiếng Anh gõ khi đang ở Tiếng Việt" : rule == L"en_word_to_vi" ? L"từ tiếng Việt gõ khi đang ở Anh" : L"gõ dấu hai lần"; }
+        else if (e == L"manual") { r.title = L"Chuyển tay → " + to; r.detail = (jget(j, L"via") == L"menu" ? L"bằng menu" : L"bằng phím tắt") + std::wstring(jget(j, L"after_auto") == L"true" ? L", ngay sau tự chuyển" : L""); }
+        else if (e == L"undo") { r.title = L"Hoàn tác → " + to; r.detail = L"bằng Delete"; }
+        else if (e == L"context") { r.title = L"Theo app/web → " + to; }
+        else r.title = e;
+        r.kind = e == L"manual" || e == L"undo" ? 1 : (e == L"word" ? 0 : 2);
+        out.push_back(r);
+    }
+    return out;
+}
+static void showLogRows(const std::vector<LogRow>& rows) {
+    ListView_DeleteAllItems(_logList);
+    for (int n = 0; n < (int)rows.size(); n++) {
+        const LogRow& r = rows[n];
+        LVITEMW it = {}; it.mask = LVIF_TEXT | LVIF_PARAM; it.iItem = n; it.pszText = (LPWSTR)r.time.c_str(); it.lParam = r.kind; ListView_InsertItem(_logList, &it);
+        ListView_SetItemText(_logList, n, 1, (LPWSTR)r.place.c_str()); ListView_SetItemText(_logList, n, 2, (LPWSTR)r.title.c_str()); ListView_SetItemText(_logList, n, 3, (LPWSTR)r.detail.c_str());
+    }
+}
 static void refreshLog() {
-    core::flushTypingLog();
+    // the stats as of the flush: a key typed while the rows are read isn't in them, so it isn't counted either
     Period p1 = sumStats(1), p7 = sumStats(7), pa = sumStats(0);
+    core::flushTypingLog();
     auto autoN = [](const Period& p) { return p.get(L"auto_vi_word_to_en") + p.get(L"auto_en_word_to_vi") + p.get(L"auto_double_key"); };
     wchar_t s[200]; swprintf_s(s, L"Hôm nay: %d lần chuyển tay, %d lần tự chuyển", p1.get(L"manual"), autoN(p1)); SetWindowTextW(_logSummary, s);
     const wchar_t* rows[][2] = {{L"Từ đã gõ", L"words"}, {L"Chuyển tay", L"manual"}, {L"Tự chuyển", L"auto"}, {L"    Tiếng Việt → Anh (cả từ)", L"auto_vi_word_to_en"}, {L"    Anh → Tiếng Việt (cả từ)", L"auto_en_word_to_vi"},
@@ -837,25 +1176,12 @@ static void refreshLog() {
             ListView_SetItemText(_logGrid, r, c + 1, (LPWSTR)v.c_str());
         }
     }
-    // events, newest first
-    std::ifstream f(core::typingLogPath(), std::ios::binary); std::vector<std::string> lines; std::string l;
-    while (std::getline(f, l)) { if (!l.empty()) lines.push_back(l); if (lines.size() > 2000) lines.erase(lines.begin(), lines.begin() + 1000); }
-    ListView_DeleteAllItems(_logList);
-    int n = 0;
-    for (auto li = lines.rbegin(); li != lines.rend() && n < 300; ++li, ++n) {
-        std::wstring j = fromUtf8(*li); std::wstring e = jget(j, L"e"), to = jget(j, L"to") == L"vi" ? L"Tiếng Việt" : L"Anh", t = jget(j, L"t");
-        std::wstring time = t.size() >= 19 ? t.substr(5, 14) : t; for (auto& ch : time) if (ch == L'T') ch = L' ';
-        std::wstring app = jget(j, L"app"), site = jget(j, L"site"); std::wstring place = site.empty() ? app : app + L" · " + site;
-        std::wstring title, detail;
-        if (e == L"word") { title = jget(j, L"lang") == L"vi" ? L"Từ (Việt)" : L"Từ (Anh)"; detail = jget(j, L"keys") + L"   [" + jget(j, L"end") + L"]"; }
-        else if (e == L"auto") { title = L"Tự chuyển → " + to; std::wstring r = jget(j, L"rule"); detail = r == L"vi_word_to_en" ? L"từ tiếng Anh gõ khi đang ở Tiếng Việt" : r == L"en_word_to_vi" ? L"từ tiếng Việt gõ khi đang ở Anh" : L"gõ dấu hai lần"; }
-        else if (e == L"manual") { title = L"Chuyển tay → " + to; detail = (jget(j, L"via") == L"menu" ? L"bằng menu" : L"bằng phím tắt") + std::wstring(jget(j, L"after_auto") == L"true" ? L", ngay sau tự chuyển" : L""); }
-        else if (e == L"undo") { title = L"Hoàn tác → " + to; detail = L"bằng Delete"; }
-        else if (e == L"context") { title = L"Theo app/web → " + to; }
-        else { title = e; }
-        LVITEMW it = {}; it.mask = LVIF_TEXT | LVIF_PARAM; it.iItem = n; it.pszText = (LPWSTR)time.c_str(); it.lParam = e == L"manual" || e == L"undo" ? 1 : (e == L"word" ? 0 : 2); ListView_InsertItem(_logList, &it);
-        ListView_SetItemText(_logList, n, 1, (LPWSTR)place.c_str()); ListView_SetItemText(_logList, n, 2, (LPWSTR)title.c_str()); ListView_SetItemText(_logList, n, 3, (LPWSTR)detail.c_str());
-    }
+    // events, newest first: read off this thread, which also runs the keyboard hook (the file can be 20 MB)
+    unsigned gen = ++_logGeneration; HWND win = _logWin; std::wstring path = core::typingLogPath();
+    std::thread([gen, win, path] {
+        auto* rows = new std::vector<LogRow>(readLogTail(path, 300));
+        if (!PostMessageW(win, WM_LOGROWS, gen, (LPARAM)rows)) delete rows;   // the window closed meanwhile
+    }).detach();
 }
 static LRESULT CALLBACK logProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -870,10 +1196,11 @@ static LRESULT CALLBACK logProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
             if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) { cd->clrText = cd->nmcd.lItemlParam == 1 ? RGB(255, 149, 0) : (cd->nmcd.lItemlParam == 2 ? ACCENT : TEXT); return CDRF_NEWFONT; } }
         return 0; }
+    case WM_LOGROWS: { auto* rows = (std::vector<LogRow>*)lp; if ((unsigned)wp == _logGeneration && _logList) showLogRows(*rows); delete rows; return 0; }
     case WM_CTLCOLORSTATIC: SetBkMode((HDC)wp, TRANSPARENT); SetTextColor((HDC)wp, (HWND)lp == _logSummary ? TEXT : SECONDARY); return (LRESULT)GetStockObject(WHITE_BRUSH);
-    case WM_SIZE: { RECT r; GetClientRect(h, &r); MoveWindow(_logList, 20, 390, r.right - 40, r.bottom - 390 - 56, TRUE); for (int id : {L_REFRESH, L_OPEN, L_CLEAR}) { HWND b = GetDlgItem(h, id); RECT br; GetWindowRect(b, &br); MapWindowPoints(nullptr, h, (POINT*)&br, 2); MoveWindow(b, id == L_CLEAR ? r.right - 20 - 100 : br.left, r.bottom - 44, id == L_CLEAR ? 100 : br.right - br.left, 28, TRUE); } return 0; }
+    case WM_SIZE: { RECT r; GetClientRect(h, &r); MoveWindow(_logList, 20, 410, r.right - 40, r.bottom - 410 - 56, TRUE); for (int id : {L_REFRESH, L_OPEN, L_CLEAR}) { HWND b = GetDlgItem(h, id); RECT br; GetWindowRect(b, &br); MapWindowPoints(nullptr, h, (POINT*)&br, 2); MoveWindow(b, id == L_CLEAR ? r.right - 20 - 100 : br.left, r.bottom - 44, id == L_CLEAR ? 100 : br.right - br.left, 28, TRUE); } return 0; }
     case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_DESTROY: _logWin = nullptr; return 0;
+    case WM_DESTROY: _logWin = nullptr; _logList = nullptr; return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
@@ -890,11 +1217,12 @@ void showTypingLog(HINSTANCE inst) {
     ListView_SetExtendedListViewStyle(_logGrid, LVS_EX_FULLROWSELECT);
     const wchar_t* heads[] = {L"", L"Hôm nay", L"7 ngày", L"Tất cả"}; int widths[] = {330, 120, 120, 120};
     for (int i = 0; i < 4; i++) { LVCOLUMNW c = {}; c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT; c.pszText = (LPWSTR)heads[i]; c.cx = widths[i]; c.fmt = i ? LVCFMT_RIGHT : LVCFMT_LEFT; ListView_InsertColumn(_logGrid, i, &c); }
-    HWND tg = child(L"VikeyToggle", L"", 0, 20, 314, 40, 23, C_LOGKEYS); setToggle(tg, prefs::getInt(L"TypingLogKeys", 1) != 0);
+    HWND tg = child(L"VikeyToggle", L"", 0, 20, 314, 40, 23, C_LOGKEYS); setToggle(tg, prefs::getInt(L"TypingLogKeys", 0) != 0);   // off by default (#15)
     child(L"STATIC", L"Ghi lại phím gõ của từng từ", SS_LEFT, 68, 316, 500, 20, 0, fBody);
-    child(L"STATIC", L"Không bao giờ ghi trong ô mật khẩu, trình quản lý mật khẩu và Terminal.", SS_LEFT, 68, 338, 600, 18, 1, fSmall);
-    child(L"STATIC", L"Sự kiện gần đây", SS_LEFT, 20, 366, 300, 20, 0, fBodyBold);
-    _logList = child(WC_LISTVIEWW, L"", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL, 20, 390, 720, 150, 0, fBody);
+    child(L"STATIC", L"Mặc định tắt. Không ghi trong ô mật khẩu, trình quản lý mật khẩu và Terminal.\nTerminal tích hợp trong IDE (VS Code, Cursor…) không được nhận biết, nên mật khẩu gõ ở đó có thể bị ghi.",
+          SS_LEFT, 68, 338, 660, 36, 1, fSmall);
+    child(L"STATIC", L"Sự kiện gần đây", SS_LEFT, 20, 384, 300, 20, 0, fBodyBold);
+    _logList = child(WC_LISTVIEWW, L"", LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL, 20, 410, 720, 130, 0, fBody);
     ListView_SetExtendedListViewStyle(_logList, LVS_EX_FULLROWSELECT);
     const wchar_t* eh[] = {L"Thời gian", L"Ứng dụng / trang", L"Sự kiện", L"Chi tiết"}; int ew[] = {110, 160, 140, 290};
     for (int i = 0; i < 4; i++) { LVCOLUMNW c = {}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (LPWSTR)eh[i]; c.cx = ew[i]; ListView_InsertColumn(_logList, i, &c); }

@@ -20,6 +20,9 @@ class Term(text: String, val weight: Int) {   // weight: name 3, keyword 2
 }
 
 class EmojiIndex private constructor(val all: List<Emoji>) {
+    /** An emoji by its character (Frequently Used keeps characters). */
+    val byChar: Map<String, Emoji> by lazy { all.associateBy { it.char } }
+
     companion object {
         @Volatile private var shared: EmojiIndex? = null
         fun get(c: Context): EmojiIndex = shared ?: synchronized(this) { shared ?: load(c).also { shared = it } }
@@ -91,32 +94,112 @@ class EmojiIndex private constructor(val all: List<Emoji>) {
     }
 }
 
-/** Frequently used emoji (port of EmojiUsage in App/Model/EmojiSearch.swift before D68): each pick adds 1 and every older score
- *  fades a little, so a favorite stays on top but this week's emoji still climbs. Stored as "char\tscore" lines. */
+/** Where Frequently Used is kept: the keyboard's own SharedPreferences ("vikey"); a map in tests. */
+interface UsageStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+}
+
+/** The keyboard's SharedPreferences as a UsageStore (written in the background, like every keyboard preference). */
+class PrefsStore(private val p: android.content.SharedPreferences) : UsageStore {
+    override fun get(key: String): String? = p.getString(key, null)
+    override fun put(key: String, value: String) { p.edit().putString(key, value).apply() }
+}
+
+/** Frequently Used emoji, ranked like Apple's keyboard (D68; port of EmojiUsage in App/Model/EmojiSearch.swift): every pick
+ *  gets the next number; a pick made n picks ago weighs 1 / (1 + 0.1 n), and an emoji's score is the sum of its picks. The
+ *  list keeps its order: a picked emoji moves to where its new score fits; a new one comes in while there are fewer than 30,
+ *  or when it beats the last one, which leaves (else it joins at the end: the list can grow past 30, only the first 30
+ *  show). Once there are 1,000 picks only the last 500 are kept. Until there are enough picks, the starters fill the block. */
 object EmojiUsage {
-    const val KEY = "EmojiUsage"
+    const val KEY = "EmojiRecents"
+    /** Before D68: one fading score per emoji (each pick +1, the others x 0.97), as "char\tscore" lines. Read once. */
+    const val LEGACY_KEY = "EmojiUsage"
+    const val LIST_SIZE = 30
     /** Until enough picks exist, the block is filled with the emoji people use most. */
     val starter = listOf("😂", "❤️", "🥰", "😍", "😭", "👍", "🙏", "😊", "🔥", "😘", "🤣", "🥺", "😅", "🎉", "💕", "😁", "🙂", "😉",
                          "🤔", "👏", "😎", "💪", "✨", "😢", "🙌", "💯", "😆", "🤗", "😴", "👌")
 
-    private fun load(p: android.content.SharedPreferences): HashMap<String, Double> {
-        val m = HashMap<String, Double>()
-        for (l in (p.getString(KEY, "") ?: "").split("\n")) { val i = l.lastIndexOf('\t'); if (i > 0) l.substring(i + 1).toDoubleOrNull()?.let { m[l.substring(0, i)] = it } }
-        return m
+    /** The picks and the list. Stored as text: "next\tN", "list\te1\te2…", then one "e\tp1,p2,…" line per emoji. */
+    internal class State {
+        var next = 0                                   // the number the next pick gets
+        val picks = LinkedHashMap<String, ArrayList<Int>>()
+        val list = ArrayList<String>()
+
+        fun score(e: String): Double {
+            var sum = 0.0
+            for (p in picks[e] ?: return 0.0) if (next - p >= 1) sum += 1 / (1 + 0.1 * (next - p).toDouble())
+            return sum
+        }
+
+        fun pick(e: String) {
+            picks.getOrPut(e) { ArrayList() }.add(next)
+            next += 1
+            val s = score(e)
+            val at = list.indexOf(e)
+            if (at >= 0) list.removeAt(at)
+            else if (list.size >= LIST_SIZE && score(list.last()) < s) list.removeAt(list.size - 1)
+            val i = list.indexOfFirst { score(it) < s }
+            list.add(if (i < 0) list.size else i, e)
+            if (next > 1000) {   // keep the last 500 picks, numbered from 0; their weights stay the same
+                val first = next - 500
+                val it = picks.entries.iterator()
+                while (it.hasNext()) {
+                    val en = it.next()
+                    val kept = en.value.filter { p -> p >= first }.map { p -> p - first }
+                    if (kept.isEmpty()) it.remove() else { en.value.clear(); en.value.addAll(kept) }
+                }
+                next -= first
+            }
+        }
+
+        fun encode(): String = buildString {
+            append("next\t").append(next).append('\n')
+            append("list"); for (e in list) append('\t').append(e); append('\n')
+            for ((e, ps) in picks) { append(e).append('\t').append(ps.joinToString(",")).append('\n') }
+        }
+
+        companion object {
+            fun decode(s: String?): State? {
+                if (s.isNullOrEmpty()) return null
+                val st = State()
+                for (line in s.split('\n')) {
+                    if (line.isEmpty()) continue
+                    val parts = line.split('\t')
+                    when (parts[0]) {
+                        "next" -> st.next = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                        "list" -> st.list.addAll(parts.drop(1).filter { it.isNotEmpty() })
+                        else -> if (parts.size == 2) st.picks[parts[0]] = ArrayList(parts[1].split(',').mapNotNull { it.toIntOrNull() })
+                    }
+                }
+                return st
+            }
+        }
     }
 
-    fun record(char: String, p: android.content.SharedPreferences) {
-        val s = load(p)
-        for (k in s.keys) s[k] = s[k]!! * 0.97
-        s[char] = (s[char] ?: 0.0) + 1
-        if (s.size > 80) for ((k, _) in s.entries.sortedBy { it.value }.take(s.size - 80)) s.remove(k)
-        p.edit().putString(KEY, s.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+    fun record(char: String, d: UsageStore) {
+        val s = State.decode(d.get(KEY)) ?: State()
+        s.pick(char)
+        d.put(KEY, s.encode())
     }
 
-    fun frequent(p: android.content.SharedPreferences, n: Int): List<String> {
-        val s = load(p)
-        val list = ArrayList(s.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key }).map { it.key })
+    fun frequent(d: UsageStore, n: Int): List<String> {
+        val list = ArrayList(State.decode(d.get(KEY))?.list ?: emptyList<String>())
         for (e in starter) if (list.size < n && e !in list) list.add(e)
         return list.take(n)
+    }
+
+    /** Starts the list from the old fading scores (Android before D68), once: lowest score first, each emoji picked about as
+     *  many times as its score (1 to 20), so the order stays. */
+    fun migrate(d: UsageStore) {
+        if (d.get(KEY) != null) return
+        val scores = HashMap<String, Double>()
+        for (l in (d.get(LEGACY_KEY) ?: "").split("\n")) { val i = l.lastIndexOf('\t'); if (i > 0) l.substring(i + 1).toDoubleOrNull()?.let { scores[l.substring(0, i)] = it } }
+        if (scores.isEmpty()) return
+        val s = State()
+        for ((e, v) in scores.entries.sortedWith { a, b -> if (a.value != b.value) a.value.compareTo(b.value) else b.key.compareTo(a.key) }) {
+            repeat(minOf(20, maxOf(1, Math.round(v).toInt()))) { s.pick(e) }
+        }
+        d.put(KEY, s.encode())
     }
 }

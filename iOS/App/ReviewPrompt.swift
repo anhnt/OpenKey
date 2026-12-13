@@ -2,7 +2,7 @@ import StoreKit
 import SwiftUI
 import UIKit
 
-/// What the keyboard's nudges open (vikey://review, vikey://feedback): Apple's review sheet, and the feedback form.
+/// What the keyboard's nudge opens (vikey://review): the App Store's review page.
 @MainActor
 enum ReviewPrompt {
     /// Apple's in-app review sheet, which Apple may decide not to show (3 times a year at most).
@@ -18,7 +18,6 @@ enum ReviewPrompt {
         switch url.host {
         // The App Store's review page, not Apple's sheet: the sheet may not show (3 a year, never in TestFlight).
         case "review": openURL(writeReviewURL)
-        case "feedback": openURL(MainView.feedbackURL)
         default: break
         }
     }

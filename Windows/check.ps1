@@ -32,5 +32,6 @@ print('driver == simulator:', 'ok' if D == S else 'FAIL', len(D), len(S))
 raise SystemExit(0 if D == S else 1)
 "@
 python -c $cmp; if ($LASTEXITCODE) { $rc = 1 }
+& "$root/Windows/build/emoji_usage_test"; if ($LASTEXITCODE) { Write-Host 'FAIL emoji Frequently Used (D68)'; $rc = 1 }
 & "$as/driver/bench.exe" $u 1000 20000; if ($LASTEXITCODE) { Write-Host 'FAIL performance budget'; $rc = 1 } else { Write-Host 'performance: ok' }
 if ($rc) { Write-Host 'CHECK FAILED'; exit 1 } else { Write-Host 'ALL CHECKS PASSED' }

@@ -5,6 +5,7 @@
 // The choice goes back through the engine's command file ("emoji 🐴"), and the engine commits it to the app
 // once that app has the focus again. The picker reads raw keys (it runs with GTK's simple input method, not IBus).
 #include "Common.h"
+#include "EmojiUsage.h"
 #include <vector>
 #include <string>
 #include <map>
@@ -22,6 +23,7 @@
 #endif
 using namespace vikey;
 using namespace ui;
+using vikey::emoji::Usage;
 
 namespace {
 // ---- Emoji.json ------------------------------------------------------------------------------------------------
@@ -183,27 +185,18 @@ std::vector<const Emoji*> search(const std::string& raw, const std::vector<const
     std::vector<const Emoji*> out; for (size_t i = 0; i < scored.size() && i < limit; i++) out.push_back(scored[i].e); return out;
 }
 
-// ---- Frequently used (EmojiUsage): each pick adds 1 and every older score fades a little -----------------------------
-const char* kStarter[] = {"😂", "❤️", "🥰", "😍", "😭", "👍", "🙏", "😊", "🔥", "😘", "🤣", "🥺", "😅", "🎉", "💕", "😁", "🙂", "😉",
-                          "🤔", "👏", "😎", "💪", "✨", "😢", "🙌", "💯", "😆", "🤗", "😴", "👌"};
-std::map<std::string, double> usage() {   // "EmojiRecents": "😂=3.2|❤️=1"
-    std::map<std::string, double> m; std::string s = prefs::getString("EmojiRecents", ""); size_t a = 0;
-    while (a < s.size()) { size_t b = s.find('|', a); if (b == std::string::npos) b = s.size(); std::string it = s.substr(a, b - a); size_t eq = it.rfind('='); if (eq != std::string::npos && eq > 0) m[it.substr(0, eq)] = atof(it.c_str() + eq + 1); a = b + 1; }
-    return m;
+// ---- Frequently used: Apple's rule, shared with the Mac panel and the iOS keyboard (EmojiUsage.h, D68) ------------
+// Saved as "EmojiFrequent". The scores before (each pick +1, every older one x 0.97, "EmojiRecents": "😂=3.2|❤️=1")
+// start the list once, in the same order.
+Usage loadUsage() {
+    Usage u;
+    if (Usage::load(prefs::getString("EmojiFrequent", ""), u)) return u;
+    std::map<std::string, double> old; std::string s = prefs::getString("EmojiRecents", ""); size_t a = 0;
+    while (a < s.size()) { size_t b = s.find('|', a); if (b == std::string::npos) b = s.size(); std::string it = s.substr(a, b - a); size_t eq = it.rfind('='); if (eq != std::string::npos && eq > 0) old[it.substr(0, eq)] = atof(it.c_str() + eq + 1); a = b + 1; }
+    return Usage::fromOldScores(old);
 }
-void recordUsage(const std::string& ch) {
-    auto m = usage(); for (auto& kv : m) kv.second *= 0.97; m[ch] += 1;
-    if (m.size() > 80) { std::vector<std::pair<std::string, double>> v(m.begin(), m.end()); std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second < b.second; }); for (size_t i = 0; i < m.size() - 80; i++) m.erase(v[i].first); }
-    std::string s; char b[32]; for (auto& kv : m) { snprintf(b, sizeof b, "%.4f", kv.second); if (!s.empty()) s += '|'; s += kv.first + "=" + b; }
-    prefs::setString("EmojiRecents", s);
-}
-std::vector<std::string> frequent(size_t n) {
-    auto m = usage(); std::vector<std::pair<std::string, double>> v(m.begin(), m.end());
-    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
-    std::vector<std::string> list; for (auto& kv : v) list.push_back(kv.first);
-    for (auto s : kStarter) if (list.size() < n && std::find(list.begin(), list.end(), s) == list.end()) list.push_back(s);
-    if (list.size() > n) list.resize(n); return list;
-}
+void recordUsage(const std::string& ch) { Usage u = loadUsage(); u.pick(ch); prefs::setString("EmojiFrequent", u.save()); }
+std::vector<std::string> frequent(size_t n) { return loadUsage().frequent(n); }
 
 /// The newest emoji version the system's colour emoji font draws (newer ones would show as boxes).
 double maxVersion() {

@@ -5,6 +5,13 @@
 // crash report question (--crash-report [--dialog], CrashReport.cpp).
 // Settings live in ~/.config/vikey/settings.json; the IBus engine watches that file.
 #include "Common.h"
+#include "../ibus/AppList.h"
+#include "../ibus/AppInfo.h"
+#ifdef VIKEY_HAVE_X11
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
+#include <X11/Xutil.h>
+#endif
 #include <vector>
 #include <map>
 #include <fstream>
@@ -50,7 +57,7 @@ static gboolean recKey(GtkEventControllerKey*, guint kv, guint, GdkModifierType 
     unsigned mods = modsOf(state);
     if (kv == GDK_KEY_Escape && !mods) { recStop(r); return TRUE; }   // Esc cancels
     if (unsigned bit = modBitOfKeyval(kv)) { r->pending |= bit | mods; return TRUE; }
-    if (!mods) return TRUE;                                              // a key needs a modifier
+    if (r->allowMods ? !mods : !(mods & 0x700)) return TRUE;             // a key needs a modifier; the emoji picker's Ctrl, Alt or Super (Shift+E would take every capital E)
     int key = engineKeyOfKeyval(kv); if (key < 0) return TRUE;
     r->set(key | mods); recStop(r); return TRUE;
 }
@@ -145,10 +152,13 @@ int vikeyInInputSources() {
 void spawnSelf(const char* arg) { gchar* argv[] = {(gchar*)"vikey-settings", (gchar*)arg, nullptr}; g_spawn_async(nullptr, argv, nullptr, (GSpawnFlags)G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr); }
 
 // ---- main window ----------------------------------------------------------------------------------------------
+// The Mac's MainView since 1.0.30: the language switch on top, then tabs (Chung, Tự chuyển, Gõ tiếng Việt, Emoji,
+// Loại trừ). The window fits the tab shown, reopens on the last one ("MainWindowTab") and scrolls only when a tab is
+// taller than the screen (a long list of excluded apps).
 static GtkWidget* _hint; static GtkWidget* _seg[2]; static GtkWidget* _hotkeyRec; static GtkWidget *_emojiRow, *_emojiRec, *_setupLink, *_loginSw;
 static GtkWidget* _mainWin; static guint _mainTick;
 static std::map<std::string, GtkWidget*> _sw;
-static void setHint() { gtk_label_set_text(GTK_LABEL(_hint), ("Bấm " + hotkeyDisplay(currentHotkey()) + " để chuyển").c_str()); recorderRefresh(_hotkeyRec); }
+static void setHint() { gtk_label_set_text(GTK_LABEL(_hint), ("Bấm " + hotkeyDisplay(currentHotkey()) + " để chuyển").c_str()); recorderRefresh(_hotkeyRec); if (_emojiRec) recorderRefresh(_emojiRec); }
 static void refreshEnabled() {
     gtk_widget_set_sensitive(_sw["PauseAutoAfterManual"], gtk_switch_get_active(GTK_SWITCH(_sw["AutoSwitchByTyping"])));
     gtk_widget_set_sensitive(_sw["RestoreIfInvalidWord"], gtk_switch_get_active(GTK_SWITCH(_sw["Spelling"])));
@@ -160,12 +170,23 @@ static void onSeg(GtkToggleButton* b, gpointer which) { if (!gtk_toggle_button_g
 static void onStyle(GObject* dd, GParamSpec*, gpointer) { prefs::setInt("TelexStyle", (int)gtk_drop_down_get_selected(GTK_DROP_DOWN(dd))); }
 static void onMark(GObject* dd, GParamSpec*, gpointer) { prefs::setInt("ModernOrthography", gtk_drop_down_get_selected(GTK_DROP_DOWN(dd)) == 0 ? 1 : 0); }
 static gboolean onBeep(GtkSwitch* s, gboolean state, gpointer) { int hk = (currentHotkey() & ~0x8000) | (state ? 0x8000 : 0); prefs::setInt("SwitchKeyStatus", hk); gtk_switch_set_state(s, state); return TRUE; }
-GtkWidget* switchHotkeyRecorder() { return recorderNew([] { return currentHotkey(); }, [](int k) { prefs::setInt("SwitchKeyStatus", k | (currentHotkey() & 0x8000)); }, true, false); }
+// The two hotkeys never share their keys (the default Alt+Z included): the switch can't take the emoji picker's while
+// the picker is on, the picker can't take the switch's; turning the picker on clears an old collision (record it again)
+GtkWidget* switchHotkeyRecorder() {
+    return recorderNew([] { return currentHotkey(); }, [](int k) {
+        if (prefs::getInt("EmojiPicker", 0) && sameKeys(k, prefs::getInt("EmojiHotkey", 0))) return;   // already the emoji picker's
+        prefs::setInt("SwitchKeyStatus", k | (currentHotkey() & 0x8000)); }, true, false);
+}
 GtkWidget* emojiHotkeyRecorder() {
     return recorderNew([] { return prefs::getInt("EmojiHotkey", 0); },
-        [](int k) { if (k == (currentHotkey() & ~0x8000)) return; prefs::setInt("EmojiHotkey", k & ~0x8000); },   // already the Vietnamese/English switch
+        [](int k) { if (sameKeys(k, currentHotkey())) return; prefs::setInt("EmojiHotkey", k & ~0x8000); },   // already the Vietnamese/English switch
         false, true);
 }
+void setEmojiPicker(bool on) {
+    if (on && sameKeys(prefs::getInt("EmojiHotkey", 0), currentHotkey())) prefs::setInt("EmojiHotkey", 0);
+    prefs::setInt("EmojiPicker", on ? 1 : 0);
+}
+static gboolean onEmojiSwitch(GtkSwitch* s, gboolean on, gpointer) { setEmojiPicker(on); gtk_switch_set_state(s, on); recorderRefresh(_emojiRec); refreshEnabled(); return TRUE; }
 
 static GtkWidget* row(GtkWidget* group, const char* title, const char* tip) {
     GtkWidget* r = adw_action_row_new(); adw_action_row_add_prefix(ADW_ACTION_ROW(r), tipTitle(title, tip));
@@ -178,7 +199,11 @@ static GtkWidget* switchRow(GtkWidget* group, const char* title, const char* tip
     adw_action_row_add_suffix(ADW_ACTION_ROW(r), sw); adw_action_row_set_activatable_widget(ADW_ACTION_ROW(r), sw);
     if (key[0] != '!') _sw[key] = sw; return sw;
 }
-static GtkWidget* group(GtkWidget* page, const char* title) { GtkWidget* g = adw_preferences_group_new(); if (title) adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g), title); adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g)); return g; }
+static GtkWidget* group(GtkWidget* page, const char* title) {
+    GtkWidget* g = adw_preferences_group_new(); if (title) adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g), title);
+    if (ADW_IS_PREFERENCES_PAGE(page)) adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g)); else gtk_box_append(GTK_BOX(page), g);
+    return g;
+}
 static void refreshSetup() { int in = vikeyInInputSources(); gtk_widget_set_visible(_setupLink, in == 0); gtk_widget_set_visible(_hint, in != 0); gtk_switch_set_active(GTK_SWITCH(_loginSw), in != 0); }
 static void onSettingsFile(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent, gpointer) { prefs::reload(); syncSeg(); setHint(); }
 
@@ -186,14 +211,192 @@ static void onFeedback(GtkButton*, gpointer) {   // no lambdas in G_CALLBACK (se
     g_app_info_launch_default_for_uri("https://vikey.app/feedback?platform=linux&v=" VIKEY_VERSION, nullptr, nullptr);
 }
 
+// ---- Loại trừ (excluded apps): the Mac's list, by window class (AppList.h) ------------------------------------------
+// Only apps installed here are listed (one row per app); the others stay excluded in case they get installed.
+static GtkWidget *_exclGroup, *_exclAddRow, *_addPopover, *_addList; static std::vector<GtkWidget*> _exclRows;
+static void rebuildExcluded();
+static void addExcluded(const std::string& key) {
+    auto v = apps::excluded(); for (auto& e : v) if (apps::lower(e) == apps::lower(key)) return;
+    v.push_back(key); apps::setExcluded(v); rebuildExcluded();
+}
+static void onExclRemove(GtkButton* b, gpointer) {
+    std::string id = (const char*)g_object_get_data(G_OBJECT(b), "app-id");   // every saved name that is this app goes
+    std::vector<std::string> v; for (auto& e : apps::excluded()) { const apps::Installed* a = apps::findInstalled(e); if (!a || a->id != id) v.push_back(e); }
+    apps::setExcluded(v); rebuildExcluded();
+}
+static GtkWidget* appIcon(GIcon* icon) {
+    GtkWidget* im = icon ? gtk_image_new_from_gicon(icon) : gtk_image_new_from_icon_name("application-x-executable-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(im), 24); return im;
+}
+static void rebuildExcluded() {
+    for (GtkWidget* r : _exclRows) adw_preferences_group_remove(ADW_PREFERENCES_GROUP(_exclGroup), r);
+    _exclRows.clear();   // (the add bar isn't a row: the group keeps it below the list)
+    std::vector<std::string> shown;
+    for (auto& e : apps::excluded()) {
+        const apps::Installed* a = apps::findInstalled(e); if (!a || std::find(shown.begin(), shown.end(), a->id) != shown.end()) continue;
+        shown.push_back(a->id);
+        GtkWidget* r = adw_action_row_new(); adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), a->name.c_str()); adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
+        adw_action_row_add_prefix(ADW_ACTION_ROW(r), appIcon(a->icon));
+        GtkWidget* rm = gtk_button_new_from_icon_name("list-remove-symbolic"); gtk_widget_add_css_class(rm, "flat"); gtk_widget_set_valign(rm, GTK_ALIGN_CENTER);
+        gtk_widget_set_tooltip_text(rm, e.c_str()); g_object_set_data_full(G_OBJECT(rm), "app-id", g_strdup(a->id.c_str()), g_free);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(rm), GTK_ACCESSIBLE_PROPERTY_LABEL, ("Bỏ " + a->name).c_str(), -1);
+        g_signal_connect(rm, "clicked", G_CALLBACK(onExclRemove), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(r), rm);
+        adw_preferences_group_add(ADW_PREFERENCES_GROUP(_exclGroup), r); _exclRows.push_back(r);
+    }
+}
+/// Apps with a window open that Vikey can tell apart: X11 / XWayland windows (Wayland gives an input method no app name).
+struct OpenApp { std::string cls, name; };
+static std::vector<OpenApp> openApps() {
+    std::vector<OpenApp> out;
+#ifdef VIKEY_HAVE_X11
+    Display* d = XOpenDisplay(nullptr); if (!d) return out;
+    // a window can close while the list is walked: its BadWindow must not end the process (Xlib's default handler exits)
+    XErrorHandler before = XSetErrorHandler([](Display*, XErrorEvent*) -> int { return 0; });
+    Atom list = XInternAtom(d, "_NET_CLIENT_LIST", True); Atom type; int fmt; unsigned long n = 0, left; unsigned char* data = nullptr;
+    if (list != None && XGetWindowProperty(d, DefaultRootWindow(d), list, 0, 4096, False, XA_WINDOW, &type, &fmt, &n, &left, &data) == Success && data) {
+        Window* w = (Window*)data;
+        for (unsigned long i = 0; i < n; i++) {
+            XClassHint h = {}; if (!XGetClassHint(d, w[i], &h)) continue;
+            std::string cls = h.res_class ? h.res_class : "", inst = h.res_name ? h.res_name : ""; if (h.res_class) XFree(h.res_class); if (h.res_name) XFree(h.res_name);
+            if (cls.empty() || apps::lower(cls).rfind("vikey", 0) == 0) continue;
+            bool dup = false; for (auto& o : out) if (apps::lower(o.cls) == apps::lower(cls)) dup = true; if (dup) continue;
+            out.push_back({cls, apps::displayName(cls, inst)});
+        }
+        XFree(data);
+    }
+    XSync(d, False); XSetErrorHandler(before);   // late errors land in the quiet handler; GDK's (X11 backend) comes back
+    XCloseDisplay(d);
+    std::sort(out.begin(), out.end(), [](const OpenApp& a, const OpenApp& b) { return g_utf8_collate(a.name.c_str(), b.name.c_str()) < 0; });
+#endif
+    return out;
+}
+static void chooseOtherApp();
+static void fillAddMenu(GtkWidget* listBox) {
+    while (GtkWidget* c = gtk_widget_get_first_child(listBox)) gtk_list_box_remove(GTK_LIST_BOX(listBox), c);
+    auto excl = apps::excluded();
+    for (auto& o : openApps()) {
+        if (apps::isExcluded(excl, o.cls, "")) continue;
+        GtkWidget* l = gtk_label_new(o.name.c_str()); gtk_label_set_xalign(GTK_LABEL(l), 0); gtk_widget_set_tooltip_text(l, o.cls.c_str());
+        g_object_set_data_full(G_OBJECT(l), "cls", g_strdup(o.cls.c_str()), g_free); gtk_list_box_append(GTK_LIST_BOX(listBox), l);
+    }
+    bool any = gtk_widget_get_first_child(listBox) != nullptr;
+    GtkWidget* other = gtk_label_new("Chọn ứng dụng khác…"); gtk_label_set_xalign(GTK_LABEL(other), 0); gtk_list_box_append(GTK_LIST_BOX(listBox), other);
+    if (any) {   // set apart by the row's header (a separator row of its own filled the whole row with grey)
+        GtkWidget* sep = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL); gtk_widget_set_margin_top(sep, 4); gtk_widget_set_margin_bottom(sep, 4);
+        gtk_list_box_row_set_header(GTK_LIST_BOX_ROW(gtk_widget_get_parent(other)), sep);
+    }
+}
+static void onAddRow(GtkListBox*, GtkListBoxRow* row, gpointer) {
+    GtkWidget* child = gtk_list_box_row_get_child(row); const char* cls = (const char*)g_object_get_data(G_OBJECT(child), "cls");
+    gtk_popover_popdown(GTK_POPOVER(_addPopover));
+    if (cls) addExcluded(cls); else chooseOtherApp();
+}
+/// "Chọn ứng dụng khác…": every installed app, with a search box (the Mac opens /Applications).
+static void chooseOtherApp() {
+    AdwDialog* d = adw_dialog_new(); adw_dialog_set_title(d, "Chọn ứng dụng"); adw_dialog_set_content_width(d, 380); adw_dialog_set_content_height(d, 520);
+    GtkWidget* tv = adw_toolbar_view_new(); adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), adw_header_bar_new());
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8); for (auto f : {gtk_widget_set_margin_start, gtk_widget_set_margin_end, gtk_widget_set_margin_bottom}) f(box, 12);
+    GtkWidget* search = gtk_search_entry_new(); gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), "Tìm ứng dụng"); gtk_box_append(GTK_BOX(box), search);
+    GtkWidget* list = gtk_list_box_new(); gtk_widget_add_css_class(list, "boxed-list"); gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+    // the excluded apps' ids first: a lookup that misses can reload the app cache, which installedApps() hands out
+    std::vector<std::string> exclIds; for (auto& e : apps::excluded()) if (const apps::Installed* x = apps::findInstalled(e)) exclIds.push_back(x->id);
+    for (auto& a : apps::installedApps()) {
+        if (std::find(exclIds.begin(), exclIds.end(), a.id) != exclIds.end()) continue;
+        GtkWidget* r = adw_action_row_new(); adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), a.name.c_str()); adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
+        adw_action_row_add_prefix(ADW_ACTION_ROW(r), appIcon(a.icon)); gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
+        g_object_set_data_full(G_OBJECT(r), "key", g_strdup(a.key.c_str()), g_free); g_object_set_data_full(G_OBJECT(r), "name", g_utf8_casefold(a.name.c_str(), -1), g_free);
+        gtk_list_box_append(GTK_LIST_BOX(list), r);
+    }
+    gtk_list_box_set_filter_func(GTK_LIST_BOX(list), [](GtkListBoxRow* r, gpointer s) -> gboolean {
+        gchar* q = g_utf8_casefold(gtk_editable_get_text(GTK_EDITABLE(s)), -1); bool ok = strstr((const char*)g_object_get_data(G_OBJECT(r), "name"), q) != nullptr; g_free(q); return ok; }, search, nullptr);
+    g_signal_connect_swapped(search, "search-changed", G_CALLBACK(gtk_list_box_invalidate_filter), list);
+    g_signal_connect(list, "row-activated", G_CALLBACK(+[](GtkListBox*, GtkListBoxRow* r, gpointer d) { addExcluded((const char*)g_object_get_data(G_OBJECT(r), "key")); adw_dialog_close(ADW_DIALOG(d)); }), d);
+    GtkWidget* sc = gtk_scrolled_window_new(); gtk_widget_set_vexpand(sc, TRUE); gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), list); gtk_box_append(GTK_BOX(box), sc);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), box); adw_dialog_set_child(d, tv); adw_dialog_present(d, _mainWin);
+}
+/// The excluded apps' group, on its own so it can move (the Mac may put it under a "Nâng cao" tab, PR #156).
+static void excludedGroup(GtkWidget* page) {
+    _exclGroup = group(page, nullptr);
+    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(_exclGroup), "Trong các ứng dụng này Vikey không gõ tiếng Việt và không tự chuyển (hợp với phần mềm điều khiển máy từ xa). Phím chuyển Anh/Việt vẫn dùng được. Trên Wayland chỉ với ứng dụng X11.");
+    // one add button (the Mac's "Thêm ứng dụng" menu: the apps open now, then any other) and "Mặc định"
+    GtkWidget* bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8); gtk_widget_set_margin_top(bar, 6); gtk_widget_set_margin_bottom(bar, 6);
+    GtkWidget* add = gtk_menu_button_new(); gtk_menu_button_set_label(GTK_MENU_BUTTON(add), "Thêm ứng dụng");
+    _addPopover = gtk_popover_new(); _addList = gtk_list_box_new(); gtk_widget_add_css_class(_addList, "navigation-sidebar"); gtk_list_box_set_selection_mode(GTK_LIST_BOX(_addList), GTK_SELECTION_NONE); gtk_list_box_set_activate_on_single_click(GTK_LIST_BOX(_addList), TRUE);
+    GtkWidget* asc = gtk_scrolled_window_new(); gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(asc), TRUE); gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(asc), 360); gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(asc), TRUE); gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(asc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(asc), _addList); gtk_popover_set_child(GTK_POPOVER(_addPopover), asc); gtk_menu_button_set_popover(GTK_MENU_BUTTON(add), _addPopover);
+    g_signal_connect(_addList, "row-activated", G_CALLBACK(onAddRow), nullptr);
+    g_signal_connect(_addPopover, "show", G_CALLBACK(+[](GtkWidget*, gpointer) { fillAddMenu(_addList); }), nullptr);
+    GtkWidget* sp = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0); gtk_widget_set_hexpand(sp, TRUE);
+    GtkWidget* def = gtk_button_new_with_label("Mặc định"); g_signal_connect(def, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { prefs::remove("ExcludedApps"); rebuildExcluded(); }), nullptr);
+    gtk_box_append(GTK_BOX(bar), add); gtk_box_append(GTK_BOX(bar), sp); gtk_box_append(GTK_BOX(bar), def);
+    _exclAddRow = bar;
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(_exclGroup), bar);
+    rebuildExcluded();
+}
+static GtkWidget* excludedTab() { GtkWidget* page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18); excludedGroup(page); return page; }
+
+// ---- the tabs ----------------------------------------------------------------------------------------------------
+struct TabDef { const char *id, *title, *icon; };
+static const TabDef kTabs[] = {{"general", "Chung", "emblem-system-symbolic"}, {"auto", "Tự chuyển", "media-playlist-repeat-symbolic"},
+    {"viet", "Gõ tiếng Việt", "input-keyboard-symbolic"}, {"emoji", "Emoji", "face-smile-symbolic"}, {"excluded", "Loại trừ", "action-unavailable-symbolic"}};
+static GtkWidget* tabBox() { return gtk_box_new(GTK_ORIENTATION_VERTICAL, 18); }
+static GtkWidget* generalTab() {
+    GtkWidget* page = tabBox();
+    GtkWidget* g1 = group(page, nullptr);   // the switch hotkey + its sound
+    GtkWidget* hkRow = row(g1, "Phím chuyển Anh/Việt", "Bấm tổ hợp phím này để chuyển giữa tiếng Việt và tiếng Anh. Bấm vào ô để đặt phím khác.");
+    _hotkeyRec = switchHotkeyRecorder();
+    adw_action_row_add_suffix(ADW_ACTION_ROW(hkRow), _hotkeyRec);
+    switchRow(g1, "Âm báo khi chuyển", "Phát một âm ngắn mỗi lần bạn bấm phím chuyển Anh/Việt: lên giọng khi sang tiếng Việt, xuống giọng khi sang tiếng Anh.", "!beep", 0, G_CALLBACK(onBeep));
+    GtkWidget* g2 = group(page, nullptr);
+    // IBus starts Vikey with the session while it is an input source: the switch shows that (set it up in the guide)
+    _loginSw = gtk_switch_new(); gtk_widget_set_valign(_loginSw, GTK_ALIGN_CENTER); gtk_widget_set_sensitive(_loginSw, FALSE);
+    GtkWidget* lr = row(g2, "Mở Vikey khi đăng nhập", "IBus tự mở Vikey mỗi khi bạn đăng nhập, khi Vikey có trong Cài đặt › Bàn phím › Nguồn nhập."); adw_action_row_add_suffix(ADW_ACTION_ROW(lr), _loginSw);
+    switchRow(g2, "Tự động cập nhật", "Mỗi ngày Vikey kiểm tra bản mới trên vikey.app và báo cho bạn khi có. Bản mới cài bằng gói .deb/.rpm từ vikey.app.", "AutoUpdate", 1);
+    switchRow(g2, "Tự gửi báo cáo lỗi", "Khi Vikey bị thoát đột ngột, tự gửi báo cáo lỗi lần mở sau mà không hỏi. Báo cáo chỉ có thông tin kỹ thuật: vị trí lỗi trong mã, phiên bản Vikey và Linux. Không có chữ bạn đã gõ.", "CrashReportsAuto", 0);
+    GtkWidget* fb = row(g2, "Góp ý", "Báo lỗi hoặc góp ý cho Vikey: mở trang vikey.app/feedback trong trình duyệt.");   // same row as the Mac's
+    GtkWidget* fbBtn = gtk_button_new_with_label("Gửi góp ý…"); gtk_widget_set_valign(fbBtn, GTK_ALIGN_CENTER);
+    g_signal_connect(fbBtn, "clicked", G_CALLBACK(onFeedback), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(fb), fbBtn);
+    return page;
+}
+static GtkWidget* autoTab() {
+    GtkWidget* page = tabBox(); GtkWidget* g = group(page, nullptr);
+    switchRow(g, "Tự chuyển Anh/Việt", "Gõ một từ tiếng Anh khi đang ở tiếng Việt (hoặc ngược lại), Vikey tự sửa từ đó và chuyển chế độ. Bấm Xoá ngay sau đó để hoàn tác.", "AutoSwitchByTyping", 1);
+    switchRow(g, "Tạm dừng 5 giây", "Khi bạn tự bấm chuyển Anh/Việt, Vikey không tự chuyển trong 5 giây, để giữ đúng lựa chọn của bạn.", "PauseAutoAfterManual", 1);
+    // Linux: Wayland gives an input method no app identity, so only X11 apps are told apart (PLAN.md)
+    switchRow(g, "Nhớ theo ứng dụng", "Vikey nhớ bạn dùng tiếng Anh hay tiếng Việt ở mỗi ứng dụng và tự chuyển lại khi bạn quay về ứng dụng đó. Trên Wayland chỉ với ứng dụng X11.", "UseSmartSwitchKey", 1);
+    return page;
+}
+static GtkWidget* vietTab() {
+    GtkWidget* page = tabBox(); GtkWidget* g = group(page, nullptr);
+    GtkWidget* styleRow = row(g, "Kiểu gõ", "Telex: [ ra ơ, ] ra ư, w ra ư. Telex đơn giản 1: [ ] là dấu ngoặc, w đứng riêng vẫn là w. Telex đơn giản 2: [ ] là dấu ngoặc, w vẫn ra ư. Cả ba kiểu đều gõ uw, ow, aw ra ư, ơ, ă.");
+    const char* styles[] = {"Telex", "Telex đơn giản 1", "Telex đơn giản 2", nullptr}; GtkWidget* sd = gtk_drop_down_new_from_strings(styles); gtk_widget_set_valign(sd, GTK_ALIGN_CENTER);
+    gtk_drop_down_set_selected(GTK_DROP_DOWN(sd), (guint)std::min(2, std::max(0, prefs::getInt("TelexStyle", 0))));
+    g_signal_connect(sd, "notify::selected", G_CALLBACK(onStyle), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(styleRow), sd);
+    GtkWidget* markRow = row(g, "Đặt dấu", "Vị trí dấu thanh với oa, oe, uy: kiểu mới (hoà, thuý) hoặc kiểu cũ (hòa, thúy).");
+    const char* marks[] = {"hoà, thuý", "hòa, thúy", nullptr}; GtkWidget* dd = gtk_drop_down_new_from_strings(marks); gtk_widget_set_valign(dd, GTK_ALIGN_CENTER); gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), prefs::getInt("ModernOrthography", 1) ? 0 : 1);
+    g_signal_connect(dd, "notify::selected", G_CALLBACK(onMark), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(markRow), dd);
+    switchRow(g, "Kiểm tra chính tả", "Chỉ bỏ dấu khi từ đang gõ đúng quy tắc chính tả tiếng Việt.", "Spelling", 1);
+    switchRow(g, "Trả lại phím khi sai", "Khi gõ xong một từ sai chính tả tiếng Việt, Vikey trả lại đúng các phím bạn đã gõ.", "RestoreIfInvalidWord", 1);
+    switchRow(g, "Chính tả teencode", "Giữ các từ kiểu chat như zui zẻ, zậy, dzô, gòy, thík, bíe thay vì trả lại phím. Chỉ những từ teencode quen thuộc, nên từ tiếng Anh như zero, look vẫn giữ nguyên.", "Teencode", 1);
+    return page;
+}
+static GtkWidget* emojiTab() {
+    GtkWidget* page = tabBox(); GtkWidget* g = group(page, nullptr);
+    switchRow(g, "Bảng emoji", "Bấm phím tắt để mở bảng emoji ở giữa màn hình. Tìm bằng tiếng Việt hoặc tiếng Anh, gõ Telex vẫn tìm được: \"ngựa\", \"horse\" đều ra 🐴. Enter để chèn, Esc để đóng.", "EmojiPicker", 0, G_CALLBACK(onEmojiSwitch));
+    _emojiRow = row(g, "Phím mở bảng emoji", "Một phím kèm Ctrl, Alt hoặc Super, ví dụ Ctrl+Alt+E. Bấm vào ô để đặt phím khác.");
+    _emojiRec = emojiHotkeyRecorder(); adw_action_row_add_suffix(ADW_ACTION_ROW(_emojiRow), _emojiRec);
+    return page;
+}
+
 void buildMain(GtkApplication* app) {
-    GtkWidget* win = adw_application_window_new(app); gtk_window_set_title(GTK_WINDOW(win), "Vikey"); int h = 860;   // every row without scrolling when the screen is tall enough (the Mac window doesn't scroll)
-    if (GListModel* mons = gdk_display_get_monitors(gdk_display_get_default())) if (GdkMonitor* m = (GdkMonitor*)g_list_model_get_item(mons, 0)) { GdkRectangle r; gdk_monitor_get_geometry(m, &r); h = std::min(h, r.height - 110); g_object_unref(m); }
-    gtk_window_set_default_size(GTK_WINDOW(win), 480, h);
+    GtkWidget* win = adw_application_window_new(app); gtk_window_set_title(GTK_WINDOW(win), "Vikey");
+    gtk_window_set_resizable(GTK_WINDOW(win), FALSE);   // it fits the tab shown, like the Mac window
+    int screenH = 900;
+    if (GListModel* mons = gdk_display_get_monitors(gdk_display_get_default())) if (GdkMonitor* m = (GdkMonitor*)g_list_model_get_item(mons, 0)) { GdkRectangle r; gdk_monitor_get_geometry(m, &r); screenH = r.height; g_object_unref(m); }
     GtkWidget* tv = adw_toolbar_view_new(); GtkWidget* hb = adw_header_bar_new(); adw_header_bar_set_show_title(ADW_HEADER_BAR(hb), FALSE); adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), hb);
-    GtkWidget* page = adw_preferences_page_new();
+    GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0); gtk_widget_set_size_request(root, 480, -1);
     // header: icon, wordmark + hint (or the IBus setup link), segmented Tiếng Việt / English
-    GtkWidget* head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12); gtk_widget_set_margin_start(head, 12); gtk_widget_set_margin_end(head, 12); gtk_widget_set_margin_bottom(head, 8);
+    GtkWidget* head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12); gtk_widget_set_margin_start(head, 20); gtk_widget_set_margin_end(head, 20); gtk_widget_set_margin_bottom(head, 4);
     GtkWidget* icon = gtk_image_new_from_icon_name("vikey"); gtk_image_set_pixel_size(GTK_IMAGE(icon), 44); gtk_box_append(GTK_BOX(head), icon);
     GtkWidget* col = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2); gtk_widget_set_hexpand(col, TRUE); gtk_widget_set_valign(col, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(col), wordmark(22));
@@ -205,54 +408,39 @@ void buildMain(GtkApplication* app) {
     _seg[0] = gtk_toggle_button_new_with_label("Tiếng Việt"); _seg[1] = gtk_toggle_button_new_with_label("English"); gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(_seg[1]), GTK_TOGGLE_BUTTON(_seg[0]));
     gtk_box_append(GTK_BOX(seg), _seg[0]); gtk_box_append(GTK_BOX(seg), _seg[1]); gtk_box_append(GTK_BOX(head), seg); syncSeg();
     g_signal_connect(_seg[0], "toggled", G_CALLBACK(onSeg), GINT_TO_POINTER(0)); g_signal_connect(_seg[1], "toggled", G_CALLBACK(onSeg), GINT_TO_POINTER(1));
-    GtkWidget* g0 = adw_preferences_group_new(); adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g0));
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g0), head);
-    // the switch hotkey + its sound
-    GtkWidget* g1 = group(page, nullptr);
-    GtkWidget* hkRow = row(g1, "Phím chuyển Anh/Việt", "Bấm tổ hợp phím này để chuyển giữa tiếng Việt và tiếng Anh. Bấm vào ô để đặt phím khác.");
-    _hotkeyRec = switchHotkeyRecorder();
-    adw_action_row_add_suffix(ADW_ACTION_ROW(hkRow), _hotkeyRec);
-    switchRow(g1, "Âm báo khi chuyển", "Phát một âm ngắn mỗi lần bạn bấm phím chuyển Anh/Việt: lên giọng khi sang tiếng Việt, xuống giọng khi sang tiếng Anh.", "!beep", 0, G_CALLBACK(onBeep));
-    // auto switch
-    GtkWidget* g2 = group(page, "Tự chuyển");
-    switchRow(g2, "Tự chuyển Anh/Việt", "Gõ một từ tiếng Anh khi đang ở tiếng Việt (hoặc ngược lại), Vikey tự sửa từ đó và chuyển chế độ. Bấm Xoá ngay sau đó để hoàn tác.", "AutoSwitchByTyping", 1);
-    switchRow(g2, "Tạm dừng 5 giây", "Khi bạn tự bấm chuyển Anh/Việt, Vikey không tự chuyển trong 5 giây, để giữ đúng lựa chọn của bạn.", "PauseAutoAfterManual", 1);
-    // Linux: Wayland gives an input method no app identity, so only X11 apps are told apart (PLAN.md)
-    switchRow(g2, "Nhớ theo ứng dụng", "Vikey nhớ bạn dùng tiếng Anh hay tiếng Việt ở mỗi ứng dụng và tự chuyển lại khi bạn quay về ứng dụng đó. Trên Wayland chỉ với ứng dụng X11.", "UseSmartSwitchKey", 1);
-    // Vietnamese typing
-    GtkWidget* g3 = group(page, "Gõ tiếng Việt");
-    GtkWidget* styleRow = row(g3, "Kiểu gõ", "Telex: [ ra ơ, ] ra ư, w ra ư. Telex đơn giản 1: [ ] là dấu ngoặc, w đứng riêng vẫn là w. Telex đơn giản 2: [ ] là dấu ngoặc, w vẫn ra ư. Cả ba kiểu đều gõ uw, ow, aw ra ư, ơ, ă.");
-    const char* styles[] = {"Telex", "Telex đơn giản 1", "Telex đơn giản 2", nullptr}; GtkWidget* sd = gtk_drop_down_new_from_strings(styles); gtk_widget_set_valign(sd, GTK_ALIGN_CENTER);
-    gtk_drop_down_set_selected(GTK_DROP_DOWN(sd), (guint)std::min(2, std::max(0, prefs::getInt("TelexStyle", 0))));
-    g_signal_connect(sd, "notify::selected", G_CALLBACK(onStyle), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(styleRow), sd);
-    GtkWidget* markRow = row(g3, "Đặt dấu", "Vị trí dấu thanh với oa, oe, uy: kiểu mới (hoà, thuý) hoặc kiểu cũ (hòa, thúy).");
-    const char* marks[] = {"hoà, thuý", "hòa, thúy", nullptr}; GtkWidget* dd = gtk_drop_down_new_from_strings(marks); gtk_widget_set_valign(dd, GTK_ALIGN_CENTER); gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), prefs::getInt("ModernOrthography", 1) ? 0 : 1);
-    g_signal_connect(dd, "notify::selected", G_CALLBACK(onMark), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(markRow), dd);
-    switchRow(g3, "Kiểm tra chính tả", "Chỉ bỏ dấu khi từ đang gõ đúng quy tắc chính tả tiếng Việt.", "Spelling", 1);
-    switchRow(g3, "Trả lại phím khi sai", "Khi gõ xong một từ sai chính tả tiếng Việt, Vikey trả lại đúng các phím bạn đã gõ.", "RestoreIfInvalidWord", 1);
-    // emoji picker
-    GtkWidget* g4 = group(page, nullptr);
-    switchRow(g4, "Bảng emoji", "Bấm phím tắt để mở bảng emoji ở giữa màn hình. Tìm bằng tiếng Việt hoặc tiếng Anh, gõ Telex vẫn tìm được: \"ngựa\", \"horse\" đều ra 🐴. Enter để chèn, Esc để đóng.", "EmojiPicker", 0);
-    _emojiRow = row(g4, "Phím mở bảng emoji", "Một phím kèm Ctrl, Alt hoặc Super, ví dụ Ctrl+Alt+E. Bấm vào ô để đặt phím khác.");
-    _emojiRec = emojiHotkeyRecorder(); adw_action_row_add_suffix(ADW_ACTION_ROW(_emojiRow), _emojiRec);
-    // system
-    GtkWidget* g5 = group(page, nullptr);
-    // IBus starts Vikey with the session while it is an input source: the switch shows that (set it up in the guide)
-    _loginSw = gtk_switch_new(); gtk_widget_set_valign(_loginSw, GTK_ALIGN_CENTER); gtk_widget_set_sensitive(_loginSw, FALSE);
-    GtkWidget* lr = row(g5, "Mở Vikey khi đăng nhập", "IBus tự mở Vikey mỗi khi bạn đăng nhập, khi Vikey có trong Cài đặt › Bàn phím › Nguồn nhập."); adw_action_row_add_suffix(ADW_ACTION_ROW(lr), _loginSw);
-    switchRow(g5, "Tự động cập nhật", "Mỗi ngày Vikey kiểm tra bản mới trên vikey.app và báo cho bạn khi có. Bản mới cài bằng gói .deb/.rpm từ vikey.app.", "AutoUpdate", 1);
-    switchRow(g5, "Tự gửi báo cáo lỗi", "Khi Vikey bị thoát đột ngột, tự gửi báo cáo lỗi lần mở sau mà không hỏi. Báo cáo chỉ có thông tin kỹ thuật: vị trí lỗi trong mã, phiên bản Vikey và Linux. Không có chữ bạn đã gõ.", "CrashReportsAuto", 0);
-    // send feedback (main, 1.0.25): opens vikey.app/feedback in the browser, with the platform and version
-    GtkWidget* fb = row(g5, "Góp ý", "Báo lỗi hoặc góp ý cho Vikey: mở trang vikey.app/feedback trong trình duyệt.");   // same row as the Mac's
-    GtkWidget* fbBtn = gtk_button_new_with_label("Gửi góp ý…"); gtk_widget_set_valign(fbBtn, GTK_ALIGN_CENTER);
-    g_signal_connect(fbBtn, "clicked", G_CALLBACK(onFeedback), nullptr); adw_action_row_add_suffix(ADW_ACTION_ROW(fb), fbBtn);
+    gtk_box_append(GTK_BOX(root), head);
+    // the tabs: icon over title, like the Mac's tab bar
+    GtkWidget* stack = adw_view_stack_new(); adw_view_stack_set_vhomogeneous(ADW_VIEW_STACK(stack), FALSE);
+    // not homogeneous in width either: measured from another tab, the Loại trừ description (a wrapping label) asked for
+    // its whole text on one line and the window grew to the screen's width (libadwaita 1.5)
+    adw_view_stack_set_hhomogeneous(ADW_VIEW_STACK(stack), FALSE);
+    GtkWidget* pages[] = {generalTab(), autoTab(), vietTab(), emojiTab(), excludedTab()};
+    for (int i = 0; i < 5; i++) {
+        for (auto f : {gtk_widget_set_margin_start, gtk_widget_set_margin_end}) f(pages[i], 20);
+        gtk_widget_set_margin_top(pages[i], 8); gtk_widget_set_margin_bottom(pages[i], 20);
+        adw_view_stack_add_titled_with_icon(ADW_VIEW_STACK(stack), pages[i], kTabs[i].id, kTabs[i].title, kTabs[i].icon);
+    }
+    GtkWidget* sw = adw_view_switcher_new(); adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(sw), ADW_VIEW_STACK(stack)); adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(sw), ADW_VIEW_SWITCHER_POLICY_NARROW);
+    gtk_widget_set_halign(sw, GTK_ALIGN_CENTER); for (auto f : {gtk_widget_set_margin_start, gtk_widget_set_margin_end}) f(sw, 12); gtk_widget_set_margin_top(sw, 8); gtk_widget_set_margin_bottom(sw, 4); gtk_box_append(GTK_BOX(root), sw);
+    // taller than the screen (a long list of excluded apps): the window stops short of its edge and the tab scrolls
+    GtkWidget* sc = gtk_scrolled_window_new(); gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sc), TRUE); gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sc), std::max(300, screenH - 260));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), stack); gtk_box_append(GTK_BOX(root), sc);
+    std::string saved = prefs::getString("MainWindowTab", "general"); bool known = false; for (auto& t : kTabs) if (saved == t.id) known = true;
+    adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(stack), known ? saved.c_str() : "general");
+    if (const char* t = getenv("VIKEY_MAIN_TAB")) adw_view_stack_set_visible_child_name(ADW_VIEW_STACK(stack), t);   // screenshots
+    g_signal_connect(stack, "notify::visible-child-name", G_CALLBACK(+[](GObject* s, GParamSpec*, gpointer) {
+        const char* n = adw_view_stack_get_visible_child_name(ADW_VIEW_STACK(s)); if (n) prefs::setString("MainWindowTab", n); }), nullptr);
     setHint(); refreshEnabled(); refreshSetup();
     _mainWin = win;
     if (_mainTick) { g_source_remove(_mainTick); _mainTick = 0; }
     _mainTick = g_timeout_add_seconds(2, [](gpointer) -> gboolean { if (!_mainWin) return G_SOURCE_REMOVE; refreshSetup(); return G_SOURCE_CONTINUE; }, nullptr);
     g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) { _mainWin = nullptr; if (_mainTick) { g_source_remove(_mainTick); _mainTick = 0; } }), nullptr);
     GFileMonitor* mon = g_file_monitor_file(g_file_new_for_path(prefs::settingsPath().c_str()), G_FILE_MONITOR_WATCH_MOVES, nullptr, nullptr); if (mon) g_signal_connect(mon, "changed", G_CALLBACK(onSettingsFile), nullptr);
-    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), page); adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), tv);
+    // the window keeps the Mac's width on every tab: the labels wrap and a tab grows down instead
+    GtkWidget* clamp = adw_clamp_new(); adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 480); adw_clamp_set_tightening_threshold(ADW_CLAMP(clamp), 480);
+    adw_clamp_set_child(ADW_CLAMP(clamp), root);
+    adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), clamp); adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), tv);
     gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -271,49 +459,79 @@ static int statSum(int days, const char* name) {
 static std::string jget(const std::string& j, const char* key) { std::string k = std::string("\"") + key + "\":"; size_t p = j.find(k); if (p == std::string::npos) return ""; p += k.size(); if (j[p] == '"') { size_t e = p + 1; std::string o; while (e < j.size() && j[e] != '"') { if (j[e] == '\\' && e + 1 < j.size()) { e++; } o += j[e]; e++; } return o; } size_t e = j.find_first_of(",}", p); return j.substr(p, e - p); }
 static void onOpenLog(GtkButton*, gpointer) { std::string d = tlDataDir(); gchar* argv[] = {(gchar*)"xdg-open", (gchar*)d.c_str(), nullptr}; g_spawn_async(nullptr, argv, nullptr, (GSpawnFlags)G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, nullptr); }
 // cleared here (the engine may not be running) and by the engine, which keeps counters and log lines in memory
-static void onClearLog(GtkButton*, gpointer) { ::remove((tlDataDir() + "/typing-log.jsonl").c_str()); ::remove((tlDataDir() + "/typing-log.1.jsonl").c_str()); prefs::clearStats(); prefs::sendCommand("clear-log"); }
-
-static void buildLog(GtkApplication* app) {
-    GtkWidget* win = adw_application_window_new(app); gtk_window_set_title(GTK_WINDOW(win), "Nhật ký gõ"); gtk_window_set_default_size(GTK_WINDOW(win), 720, 720);
-    GtkWidget* tv = adw_toolbar_view_new(); adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), adw_header_bar_new());
-    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12); for (auto f : {gtk_widget_set_margin_start, gtk_widget_set_margin_end, gtk_widget_set_margin_top, gtk_widget_set_margin_bottom}) f(box, 16);
+static void clearLog() { ::remove((tlDataDir() + "/typing-log.jsonl").c_str()); ::remove((tlDataDir() + "/typing-log.1.jsonl").c_str()); prefs::clearStats(); prefs::sendCommand("clear-log"); }
+/// The last `limit` lines, reading only the end of the file (lines are a few hundred bytes; the log can be 20 MB).
+static std::vector<std::string> tailLines(const std::string& path, size_t limit) {
+    std::vector<std::string> lines; FILE* f = fopen(path.c_str(), "rb"); if (!f) return lines;
+    fseek(f, 0, SEEK_END); long size = ftell(f), tail = (long)limit * 1024;
+    // from one byte before the tail: everything up to the first newline is a partial line (or, when the tail starts
+    // right at a line, just that newline), so a whole record at the boundary is kept
+    long start = size > tail ? size - tail - 1 : 0; fseek(f, start, SEEK_SET);
+    std::string data((size_t)(size - start), '\0'); data.resize(fread(&data[0], 1, data.size(), f)); fclose(f);
+    size_t p = 0; if (start > 0) { p = data.find('\n'); if (p == std::string::npos) return lines; p++; }
+    while (p < data.size()) { size_t e = data.find('\n', p); if (e == std::string::npos) e = data.size(); if (e > p) lines.push_back(data.substr(p, e - p)); p = e + 1; }
+    return lines;
+}
+static GtkWidget *_logTitle, *_logGrid, *_logList, *_logWin;
+static void reloadLog() {
     auto autoN = [](int d) { return statSum(d, "auto_vi_word_to_en") + statSum(d, "auto_en_word_to_vi") + statSum(d, "auto_double_key"); };
-    char s[200]; snprintf(s, sizeof s, "Hôm nay: %d lần chuyển tay, %d lần tự chuyển", statSum(1, "manual"), autoN(1));
-    GtkWidget* title = gtk_label_new(s); gtk_widget_add_css_class(title, "title-3"); gtk_label_set_xalign(GTK_LABEL(title), 0); gtk_box_append(GTK_BOX(box), title);
-    GtkWidget* grid = gtk_grid_new(); gtk_grid_set_column_spacing(GTK_GRID(grid), 24); gtk_grid_set_row_spacing(GTK_GRID(grid), 4);
-    const char* heads[] = {"", "Hôm nay", "7 ngày", "Tất cả"}; for (int c = 0; c < 4; c++) { GtkWidget* l = gtk_label_new(heads[c]); gtk_widget_add_css_class(l, "heading"); gtk_label_set_xalign(GTK_LABEL(l), c ? 1 : 0); gtk_grid_attach(GTK_GRID(grid), l, c, 0, 1, 1); }
+    prefs::reload();
+    char s[200]; snprintf(s, sizeof s, "Hôm nay: %d lần chuyển tay, %d lần tự chuyển", statSum(1, "manual"), autoN(1)); gtk_label_set_text(GTK_LABEL(_logTitle), s);
+    while (GtkWidget* c = gtk_widget_get_first_child(_logGrid)) gtk_grid_remove(GTK_GRID(_logGrid), c);
+    const char* heads[] = {"", "Hôm nay", "7 ngày", "Tất cả"}; for (int c = 0; c < 4; c++) { GtkWidget* l = gtk_label_new(heads[c]); gtk_widget_add_css_class(l, "heading"); gtk_label_set_xalign(GTK_LABEL(l), c ? 1 : 0); gtk_grid_attach(GTK_GRID(_logGrid), l, c, 0, 1, 1); }
     const char* rows[][2] = {{"Từ đã gõ","words"},{"Chuyển tay","manual"},{"Tự chuyển","auto"},{"    Tiếng Việt → Anh (cả từ)","auto_vi_word_to_en"},{"    Anh → Tiếng Việt (cả từ)","auto_en_word_to_vi"},{"    Gõ dấu hai lần → Anh","auto_double_key"},{"Hoàn tác bằng Delete","undo"},{"Đổi theo ứng dụng","context"},{"Chuyển tay mỗi 100 từ","rate"}};
     int periods[] = {1, 7, 0};
     for (int r = 0; r < 9; r++) {
-        GtkWidget* l = gtk_label_new(rows[r][0]); gtk_label_set_xalign(GTK_LABEL(l), 0); gtk_widget_set_hexpand(l, TRUE); gtk_grid_attach(GTK_GRID(grid), l, 0, r + 1, 1, 1);
+        GtkWidget* l = gtk_label_new(rows[r][0]); gtk_label_set_xalign(GTK_LABEL(l), 0); gtk_widget_set_hexpand(l, TRUE); gtk_grid_attach(GTK_GRID(_logGrid), l, 0, r + 1, 1, 1);
         for (int c = 0; c < 3; c++) { int d = periods[c]; std::string key = rows[r][1]; std::string v; int words = statSum(d, "words_vi") + statSum(d, "words_en");
             if (key == "words") v = std::to_string(words); else if (key == "auto") v = std::to_string(autoN(d)); else if (key == "rate") { if (words) { char b[32]; snprintf(b, 32, "%.1f", 100.0 * statSum(d, "manual") / words); v = b; } else v = "–"; } else v = std::to_string(statSum(d, key.c_str()));
-            GtkWidget* vl = gtk_label_new(v.c_str()); gtk_label_set_xalign(GTK_LABEL(vl), 1); gtk_grid_attach(GTK_GRID(grid), vl, c + 1, r + 1, 1, 1); }
+            GtkWidget* vl = gtk_label_new(v.c_str()); gtk_label_set_xalign(GTK_LABEL(vl), 1); gtk_grid_attach(GTK_GRID(_logGrid), vl, c + 1, r + 1, 1, 1); }
     }
-    gtk_box_append(GTK_BOX(box), grid);
-    GtkWidget* keysRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10); GtkWidget* sw = gtk_switch_new(); gtk_switch_set_active(GTK_SWITCH(sw), prefs::getInt("TypingLogKeys", 1) != 0); g_signal_connect(sw, "state-set", G_CALLBACK(onSwitch), (gpointer)"TypingLogKeys");
-    GtkWidget* kcol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2); GtkWidget* k1 = gtk_label_new("Ghi lại phím gõ của từng từ"); gtk_label_set_xalign(GTK_LABEL(k1), 0); GtkWidget* k2 = gtk_label_new("Không bao giờ ghi trong trình quản lý mật khẩu và Terminal."); gtk_widget_add_css_class(k2, "dim-label"); gtk_label_set_xalign(GTK_LABEL(k2), 0);
-    gtk_box_append(GTK_BOX(kcol), k1); gtk_box_append(GTK_BOX(kcol), k2); gtk_box_append(GTK_BOX(keysRow), sw); gtk_box_append(GTK_BOX(keysRow), kcol); gtk_box_append(GTK_BOX(box), keysRow);
-    GtkWidget* h = gtk_label_new("Sự kiện gần đây"); gtk_widget_add_css_class(h, "heading"); gtk_label_set_xalign(GTK_LABEL(h), 0); gtk_box_append(GTK_BOX(box), h);
-    GtkWidget* list = gtk_list_box_new(); gtk_widget_add_css_class(list, "boxed-list"); gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
-    std::ifstream f(tlDataDir() + "/typing-log.jsonl"); std::vector<std::string> lines; std::string l; while (std::getline(f, l)) if (!l.empty()) lines.push_back(l);
+    gtk_list_box_remove_all(GTK_LIST_BOX(_logList));
+    std::vector<std::string> lines = tailLines(tlDataDir() + "/typing-log.jsonl", 300);
     int n = 0;
     for (auto it = lines.rbegin(); it != lines.rend() && n < 200; ++it, ++n) {
         std::string e = jget(*it, "e"), to = jget(*it, "to") == "vi" ? "Tiếng Việt" : "Anh", t = jget(*it, "t"), app = jget(*it, "app");
-        if (e == "cmd" || e == "key" || e == "reload" || e == "reset") { n--; continue; }   // engine debug events
+        if (e.empty() || e == "cmd" || e == "key" || e == "reload" || e == "reset") { n--; continue; }   // engine debug events
         std::string time = t.size() >= 19 ? t.substr(5, 14) : t; for (auto& ch : time) if (ch == 'T') ch = ' ';
         std::string title, detail;
         if (e == "word") { title = jget(*it, "lang") == "vi" ? "Từ (Việt)" : "Từ (Anh)"; detail = jget(*it, "keys") + "   [" + jget(*it, "end") + "]"; }
         else if (e == "auto") { title = "Tự chuyển → " + to; std::string r = jget(*it, "rule"); detail = r == "vi_word_to_en" ? "từ tiếng Anh gõ khi đang ở Tiếng Việt" : r == "en_word_to_vi" ? "từ tiếng Việt gõ khi đang ở Anh" : "gõ dấu hai lần"; }
         else if (e == "manual") { title = "Chuyển tay → " + to; detail = jget(*it, "via") == "menu" ? "bằng menu" : "bằng phím tắt"; }
         else if (e == "undo") { title = "Hoàn tác → " + to; detail = "bằng Delete"; } else if (e == "context") title = "Theo ứng dụng → " + to; else title = e;
-        GtkWidget* row = adw_action_row_new(); adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), (time + "  ·  " + app + "  ·  " + title).c_str()); adw_action_row_set_subtitle(ADW_ACTION_ROW(row), detail.c_str()); gtk_list_box_append(GTK_LIST_BOX(list), row);
+        GtkWidget* row = adw_action_row_new(); adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE); adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), (time + "  ·  " + app + "  ·  " + title).c_str()); adw_action_row_set_subtitle(ADW_ACTION_ROW(row), detail.c_str()); gtk_list_box_append(GTK_LIST_BOX(_logList), row);
     }
-    GtkWidget* sc = gtk_scrolled_window_new(); gtk_widget_set_vexpand(sc, TRUE); gtk_widget_set_size_request(sc, -1, 220); gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), list); gtk_box_append(GTK_BOX(box), sc);
-    GtkWidget* btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8); GtkWidget* open = gtk_button_new_with_label("Mở file log"); GtkWidget* clear = gtk_button_new_with_label("Xoá log…"); gtk_widget_add_css_class(clear, "destructive-action"); gtk_widget_set_hexpand(open, TRUE); gtk_widget_set_halign(open, GTK_ALIGN_START);
+}
+static void onClearLog(GtkButton*, gpointer) {   // the Mac asks first
+    AdwDialog* d = adw_alert_dialog_new("Xoá toàn bộ nhật ký gõ?", "Số liệu thống kê và file log sẽ bị xoá.");
+    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Huỷ", "clear", "Xoá", nullptr);
+    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "clear", ADW_RESPONSE_DESTRUCTIVE); adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+    g_signal_connect(d, "response", G_CALLBACK(+[](AdwAlertDialog*, const char* r, gpointer) { if (!strcmp(r, "clear")) { clearLog(); reloadLog(); } }), nullptr);
+    adw_dialog_present(d, _logWin);
+}
+
+static void buildLog(GtkApplication* app) {
+    GtkWidget* win = adw_application_window_new(app); _logWin = win; gtk_window_set_title(GTK_WINDOW(win), "Nhật ký gõ"); gtk_window_set_default_size(GTK_WINDOW(win), 720, 720);
+    GtkWidget* tv = adw_toolbar_view_new(); adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), adw_header_bar_new());
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12); for (auto f : {gtk_widget_set_margin_start, gtk_widget_set_margin_end, gtk_widget_set_margin_top, gtk_widget_set_margin_bottom}) f(box, 16);
+    _logTitle = gtk_label_new(""); gtk_widget_add_css_class(_logTitle, "title-3"); gtk_label_set_xalign(GTK_LABEL(_logTitle), 0); gtk_box_append(GTK_BOX(box), _logTitle);
+    _logGrid = gtk_grid_new(); gtk_grid_set_column_spacing(GTK_GRID(_logGrid), 24); gtk_grid_set_row_spacing(GTK_GRID(_logGrid), 4); gtk_box_append(GTK_BOX(box), _logGrid);
+    // recording the keys is opt-in (off by default, #154): an IDE's built-in terminal isn't recognized, so a password typed there could be recorded
+    GtkWidget* keysRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10); GtkWidget* sw = gtk_switch_new(); gtk_widget_set_valign(sw, GTK_ALIGN_START); gtk_switch_set_active(GTK_SWITCH(sw), prefs::getInt("TypingLogKeys", 0) != 0); g_signal_connect(sw, "state-set", G_CALLBACK(onSwitch), (gpointer)"TypingLogKeys");
+    GtkWidget* kcol = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2); gtk_widget_set_hexpand(kcol, TRUE); GtkWidget* k1 = gtk_label_new("Ghi lại phím gõ của từng từ"); gtk_label_set_xalign(GTK_LABEL(k1), 0);
+    GtkWidget* k2 = gtk_label_new("Mặc định tắt. Không ghi trong ô mật khẩu, trình quản lý mật khẩu và Terminal. Terminal tích hợp trong IDE (VS Code, Cursor…) không được nhận biết, nên mật khẩu gõ ở đó có thể bị ghi.");
+    gtk_widget_add_css_class(k2, "dim-label"); gtk_widget_add_css_class(k2, "caption"); gtk_label_set_xalign(GTK_LABEL(k2), 0); gtk_label_set_wrap(GTK_LABEL(k2), TRUE);
+    gtk_box_append(GTK_BOX(kcol), k1); gtk_box_append(GTK_BOX(kcol), k2); gtk_box_append(GTK_BOX(keysRow), sw); gtk_box_append(GTK_BOX(keysRow), kcol); gtk_box_append(GTK_BOX(box), keysRow);
+    GtkWidget* h = gtk_label_new("Sự kiện gần đây"); gtk_widget_add_css_class(h, "heading"); gtk_label_set_xalign(GTK_LABEL(h), 0); gtk_box_append(GTK_BOX(box), h);
+    _logList = gtk_list_box_new(); gtk_widget_add_css_class(_logList, "boxed-list"); gtk_list_box_set_selection_mode(GTK_LIST_BOX(_logList), GTK_SELECTION_NONE);
+    GtkWidget* sc = gtk_scrolled_window_new(); gtk_widget_set_vexpand(sc, TRUE); gtk_widget_set_size_request(sc, -1, 220); gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), _logList); gtk_box_append(GTK_BOX(box), sc);
+    GtkWidget* btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget* refresh = gtk_button_new_with_label("Làm mới"); g_signal_connect(refresh, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { reloadLog(); }), nullptr);
+    GtkWidget* open = gtk_button_new_with_label("Mở file log"); GtkWidget* clear = gtk_button_new_with_label("Xoá log…"); gtk_widget_add_css_class(clear, "destructive-action"); gtk_widget_set_hexpand(open, TRUE); gtk_widget_set_halign(open, GTK_ALIGN_START);
     g_signal_connect(open, "clicked", G_CALLBACK(onOpenLog), nullptr);
     g_signal_connect(clear, "clicked", G_CALLBACK(onClearLog), nullptr);
-    gtk_box_append(GTK_BOX(btns), open); gtk_box_append(GTK_BOX(btns), clear); gtk_box_append(GTK_BOX(box), btns);
+    gtk_box_append(GTK_BOX(btns), refresh); gtk_box_append(GTK_BOX(btns), open); gtk_box_append(GTK_BOX(btns), clear); gtk_box_append(GTK_BOX(box), btns);
+    reloadLog();
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), box); adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), tv); gtk_window_present(GTK_WINDOW(win));
 }
 
@@ -442,6 +660,8 @@ static void onActivate(GtkApplication* app, gpointer) {
 }
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "--quiet")) _quiet = true; else if (!strcmp(argv[i], "--dialog")) _dialog = true; else if (!strncmp(argv[i], "--", 2)) _mode = argv[i]; }
+    // an emoji hotkey saved before the recorder's rules (no Ctrl/Alt/Super, or the switch hotkey's keys) is cleared, so the window asks for a new one
+    int ek = prefs::getInt("EmojiHotkey", 0); if (ek && (!(ek & 0x700) || sameKeys(ek, currentHotkey()))) prefs::setInt("EmojiHotkey", 0);
     AdwApplication* app = adw_application_new(_mode == "--emoji" ? "app.vikey.Emoji" : "app.vikey.Settings", G_APPLICATION_NON_UNIQUE);
     g_signal_connect(app, "activate", G_CALLBACK(onActivate), nullptr);
     return g_application_run(G_APPLICATION(app), 0, nullptr);

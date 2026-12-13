@@ -96,8 +96,8 @@ JNIEXPORT jboolean JNICALL Java_app_vikey_ime_VikeyDriver_shouldCorrect(JNIEnv* 
 JNIEXPORT jobjectArray JNICALL Java_app_vikey_ime_VikeyDriver_completions(JNIEnv* env, jclass, jstring prefix, jint vi, jint max) {
     const char* p = env->GetStringUTFChars(prefix, nullptr); std::vector<TMCandidate> out; 
     for (int pass = 0; pass < 2; pass++) {
-        int lang = pass == 0 ? vi : !vi; char words[8][32]; int scores[8];
-        int n = vAutoSwitchCompletions(lang, p, words, scores, 8);
+        int lang = pass == 0 ? vi : !vi; char words[16][32]; int scores[16];   // 16 per language, like iOS (VKCompletions)
+        int n = vAutoSwitchCompletions(lang, p, words, scores, 16);
         for (int i = 0; i < n && (int)out.size() < max; i++) {
             TMCandidate c = {}; strncpy(c.letters, words[i], 31); int len = 0;
             if (vAutoSwitchWordScore(lang, words[i], (Uint16*)c.text, &len) <= -1000 || len <= 0) continue;
@@ -110,5 +110,8 @@ JNIEXPORT jobjectArray JNICALL Java_app_vikey_ime_VikeyDriver_completions(JNIEnv
     for (size_t i = 1; i < out.size(); i++) for (size_t j = i; j > 0 && out[j].score > out[j - 1].score; j--) std::swap(out[j], out[j - 1]);
     return packCandidates(env, out, (int)out.size());
 }
+JNIEXPORT jboolean JNICALL Java_app_vikey_ime_VikeyDriver_keepTyped(JNIEnv* env, jclass, jstring typed) { const char* t = env->GetStringUTFChars(typed, nullptr); bool r = TouchModel::keep(t); env->ReleaseStringUTFChars(typed, t); return r; }
+JNIEXPORT jboolean JNICALL Java_app_vikey_ime_VikeyDriver_keepWord(JNIEnv* env, jclass, jstring typed) { const char* t = env->GetStringUTFChars(typed, nullptr); bool r = TouchModel::keepWord(t); env->ReleaseStringUTFChars(typed, t); return r; }
+JNIEXPORT jboolean JNICALL Java_app_vikey_ime_VikeyDriver_isVietnameseSpelling(JNIEnv* env, jclass, jstring letters) { const char* l = env->GetStringUTFChars(letters, nullptr); bool r = vAutoSwitchIsVietnameseSpelling(l); env->ReleaseStringUTFChars(letters, l); return r; }
 JNIEXPORT jint JNICALL Java_app_vikey_ime_VikeyDriver_wordScore(JNIEnv* env, jclass, jint vi, jstring letters) { const char* l = env->GetStringUTFChars(letters, nullptr); int s = vAutoSwitchWordScore(vi, l, nullptr, nullptr); env->ReleaseStringUTFChars(letters, l); return s; }
 }

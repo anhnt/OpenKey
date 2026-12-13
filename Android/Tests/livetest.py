@@ -7,6 +7,10 @@ import subprocess, sys, os, re, time, html
 sys.path.insert(0, os.path.dirname(__file__))
 from tap_type import type_text, sh, ime_top, layout, DENS
 CASES = os.path.join(os.path.dirname(__file__), "..", "..", "Windows", "Tests", "cases.tsv")
+# the engine decisions since the first parity pass, typed on the phone (Tools/autoswitch/rules/rules.tsv cases)
+ANDROID_CASES = os.path.join(os.path.dirname(__file__), "cases-android.tsv")
+# desktop-only keys in the shared cases (held modifiers, the numeric keypad, Home, Caps Lock): no phone key for them
+DESKTOP_ONLY = re.compile(r"\{(down|up):|\{num|\{add\}|\{home\}|\{caps\}")
 FIELD_Y = None
 
 def field_text():
@@ -46,12 +50,17 @@ def main():
     clear = None if bars is None else top + L[" "][1] + 43 / 2 * DENS <= bars   # the bottom row's lower edge (keyH 43 dp)
     if clear is not None: total += 1; fails += not clear
     print("%-4s %-28s" % ({None: "skip", True: "ok", False: "FAIL"}[clear], "bottom row above the nav bar"))
-    for line in open(CASES, encoding="utf-8"):
+    skipped = 0
+    lines = list(open(CASES, encoding="utf-8")) + list(open(ANDROID_CASES, encoding="utf-8"))
+    for line in lines:
         if line.startswith("#") or not line.strip(): continue
         name, start, keys, expected = line.rstrip("\n").split("\t")[:4]
+        expected = expected.replace("\\n", "\n")
+        if DESKTOP_ONLY.search(keys): skipped += 1; print("%-4s %-28s (desktop keys)" % ("skip", name)); continue
         total += 1
         clear_field()
-        sh("am broadcast -a app.vikey.DEBUG -p app.vikey --ei lang %d >/dev/null" % (1 if start == "vi" else 0)); time.sleep(0.4)
+        # each case starts on the letters (the last one may have ended on 123)
+        sh("am broadcast -a app.vikey.DEBUG -p app.vikey --ei lang %d --ez letters true >/dev/null" % (1 if start == "vi" else 0)); time.sleep(0.4)
         for part in re.split(r"(\{alt\+z\}|\\b|\\n)", keys):
             if not part: continue
             if part == "{alt+z}": vx, vy = L["\x01"]; sh("input tap %d %d" % (vx, top + vy)); time.sleep(0.2)
@@ -60,10 +69,12 @@ def main():
             else: type_text(part, top)
         time.sleep(0.5)
         got = field_text()
+        if "{alt+z}" in keys:   # a switch by hand pauses auto switch for 5 s (D21): let it end on a key of this case,
+            time.sleep(5.2); type_text(" ", top)   # not on the next case's first letter (that word would go untracked)
         ok = got == expected
         if not ok: fails += 1
         print("%-4s %-28s got=%r expected=%r" % ("ok" if ok else "FAIL", name, got, expected))
     sh("am broadcast -a app.vikey.DEBUG -p app.vikey --ez autocap true >/dev/null")
-    print("%d/%d passed" % (total - fails, total))
+    print("%d/%d passed, %d desktop-only skipped" % (total - fails, total, skipped))
     sys.exit(fails)
 if __name__ == "__main__": main()

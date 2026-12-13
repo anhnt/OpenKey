@@ -1,4 +1,5 @@
-# Linux-only live cases (DECISIONS.md D32, D33, D35, D39, D41, D42, D61 and the emoji command); same format as Windows/Tests/cases.tsv.
+# Linux-only live cases (DECISIONS.md D32, D33, D35, D39, D41, D42, D48-D69 and the emoji command); same format as Windows/Tests/cases.tsv,
+# plus {set:Key=Value} (a setting for this case only) and a 5th column: the language the case must end in.
 # keys: \b Backspace, {alt+z} a key for xdotool, {keydown alt} {keyup alt} a key held across others, {cmd:...} a line written to the engine command file
 undo_then_continue_D32	vi	booj source vaay \b\bj 	bộ source vậy 
 undo_same_word_stays_D32	vi	booj source vaay \b\b 	bộ source vaay 
@@ -12,8 +13,30 @@ allcaps_telex_D41	en	THOONG 	THÔNG
 allcaps_two_words_D41	en	THUOWNGF VIEETJ 	THƯỜNG VIỆT 
 acronym_no_flip_D42	vi	e lieen heej been ASL 	e liên hệ bên ASL 
 emoji_commit	vi	ok {cmd:emoji 🐴}	ok 🐴
-# numpad keys: xdotool types KP_1 as "1" only with Num Lock on (numlockx on)
-numpad_digit_D33	vi	a{KP_1}a	a1a
-numpad_operator_ends_word	vi	a{KP_Add}a	a+a
-restore_then_home_moves	vi	testflight{Home}a	atestflight
-hotkey_alt_held_twice	vi	{keydown alt}zz{keyup alt}vieetj 	việt 
+# The Mac's decisions since 1.0.26 (shared engine, Linux core): the keys of rules.tsv and the Mac's live cases (D73)
+os_is_o_D48	vi	la voiws os 	la với ó 
+no_reopen_after_switch_D49	vi	xin {alt+z}hello{alt+z}\bs	xin hells
+backspace_toned_letter_D50	vi	cos\bo 	co 
+arrow_round_trip_D51	vi	th{Left}{Right}if 	thì 
+hyphen_after_space_D52	vi	wr -	ử -
+tone_onto_new_u_D52	vi	ab isw	ab iứ
+teencode_D53	vi	zui zer 	zui zẻ 
+teencode_off_D53	vi	{set:Teencode=0}zui zer 	zui zer 
+simple_telex1_D56	vi	{set:TelexStyle=1}hocj [ddi] tw 	học [đi] tw 
+simple_telex2_D56	vi	{set:TelexStyle=2}hocj [ddi] tw 	học [đi] tư 
+backspace_over_punct_D57	vi	vieejt.\b nam 	việt nam 
+docs_D58	vi	docs 	docs 
+word_forms_D60	vi	resets 	resets 
+letters_kept_on_restore	vi	dessert currentState 	dessert currentState 
+fix_then_comma_en_D61	en	dduowcj \b,	được,
+enter_no_fix_en_D62	en	ver\n	ver	en
+enter_after_space_en_D62	en	ver \n	vẻ 	vi
+enter_no_restore_vi_D62	vi	push\n	púh	vi
+enter_after_space_vi_D62	vi	push \n	push 	en
+typed_twice_D69	vi	his his 	hí hí 	vi
+# Excluded apps and auto switch per app (the Mac's, by the window's X11 class); the Linux emoji hotkey held once
+excluded_app_keys_as_typed	vi	{set:ExcludedApps=VikeyLiveTest}vieetj more 	vieetj more 	vi
+excluded_app_hotkey_works	vi	{set:ExcludedApps=VikeyLiveTest}{alt+z}abc	abc	en
+excluded_other_app_types	vi	{set:ExcludedApps=SomeOtherApp}vieetj 	việt 	vi
+auto_switch_off_here	vi	{set:AutoSwitchPerApp=VikeyLiveTest=0}more 	moẻ 	vi
+auto_switch_on_here	vi	{set:AutoSwitchByTyping=0}{set:AutoSwitchPerApp=VikeyLiveTest=1}more 	more 	en

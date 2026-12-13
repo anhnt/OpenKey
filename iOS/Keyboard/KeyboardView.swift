@@ -140,13 +140,22 @@ final class KeyboardView: UIView {
     static var searchTop: CGFloat?
     /// Pro Max-size iPhones (430-440 pt wide) have taller keys: 45 pt on a 56 pt pitch, measured on the iOS 26.5
     /// system keyboard (iPhone 17 Pro Max); 43 on 54 below that (iPhone 17 Pro, 402 pt).
-    static var portraitWidth: CGFloat { min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) }
+    static var portraitWidthForTests: CGFloat?   // another device's screen (the Duo's), for layout tests
+    static var portraitWidth: CGFloat { portraitWidthForTests ?? min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) }
     static var tallKeys: Bool { portraitWidth >= 428 }
+    /// The iPhone Duo open (and iPads): the system keyboard there has sizes of its own, measured side by side with
+    /// ours on Tony's Duo (iOS 27, 2026-12-11): keys 49.4 pt on a 63.9 pt pitch, 8.9 pt gaps, a 10.6 pt side margin,
+    /// bigger labels. The iPhone ones stretched to that width looked "weird" (Tony).
+    static var wideKeys: Bool { portraitWidth >= 600 }
+    static var side: CGFloat { wideKeys ? 10.6 : 6.67 }
+    static var gap: CGFloat { wideKeys ? 8.9 : 6 }
     static func metrics(compactHeight: Bool) -> (top: CGFloat, keyH: CGFloat, pitch: CGFloat, bottom: CGFloat) {
-        let keyH: CGFloat = tallKeys ? 45 : 43, pitch: CGFloat = tallKeys ? 56 : 54
+        let keyH: CGFloat = wideKeys ? 49.4 : tallKeys ? 45 : 43, pitch: CGFloat = wideKeys ? 63.9 : tallKeys ? 56 : 54
         if let t = searchTop { return compactHeight ? (top: t, keyH: 34, pitch: 40, bottom: 4) : (top: t, keyH: keyH, pitch: pitch, bottom: 3) }
         let extra = diagH(compactHeight: compactHeight) + (barOn ? barH : 0)
         if compactHeight { return (top: 8 + extra, keyH: 34, pitch: 40, bottom: 4) }
+        // Duo: the first row 3 pt higher under the strip than on a Pro Max, the last 3 pt above the edge
+        if wideKeys { return (top: 11 + extra - (barOn ? 6.67 : 3), keyH: keyH, pitch: pitch, bottom: 3) }
         // Pro Max: rows 51.33 below the keyboard's top edge, and 2.67 pt higher than with a 3 pt bottom (measured
         // side by side with the system keyboard in the same app, iOS 26.5)
         if tallKeys { return (top: 11 + extra - (barOn ? 3.67 : 0), keyH: keyH, pitch: pitch, bottom: 5.67) }
@@ -218,8 +227,8 @@ final class KeyboardView: UIView {
         addSubview(bar)
         bar.onPick = { [unowned self] i in self.delegate?.keyboard(self, pickSuggestion: i) }
         bar.onBrand = { [unowned self] in self.openVikeyApp() }
-        // A nudge's button opens the app where it acts: Apple's review sheet, or the feedback form.
-        bar.onNudge = { [unowned self] k in self.onNudge?(k, true); self.bar.hideNudge(); self.openVikeyApp(k == .review ? "review" : "feedback") }
+        // A nudge's button opens the app where it acts: the App Store's review page.
+        bar.onNudge = { [unowned self] k in self.onNudge?(k, true); self.bar.hideNudge(); self.openVikeyApp(k.rawValue) }
         bar.onNudgeClosed = { [unowned self] k in self.onNudge?(k, false) }
         addSubview(mark)
         addSubview(popup); popup.isHidden = true
@@ -239,7 +248,7 @@ final class KeyboardView: UIView {
         // measured on the iOS 26.5 system keyboard at 402 and 440 pt (Tony: same sizes as the system keyboard):
         // the side margin and the gaps don't scale, the letter keys take the rest; function keys grow with the width
         let s = W / 402                       // older proportions still used for the less-measured pieces
-        let side: CGFloat = 6.67, gap: CGFloat = 6
+        let wide = Self.wideKeys, side = Self.side, gap = Self.gap   // the Duo's own (wideKeys)
         let key = (W - 2 * side - 9 * gap) / 10
         func lerp(_ at402: CGFloat, _ at440: CGFloat) -> CGFloat { at402 + (W - 402) * (at440 - at402) / 38 }
         let rows = rowKinds()
@@ -268,7 +277,7 @@ final class KeyboardView: UIView {
                     for i in 0..<row.count { frames.append(rect(side + CGFloat(i) * (key + gap), key)) }
                 }
             case 2:
-                let fn = lerp(45.5, 50.17)   // shift and delete: 45.33/45.67 at 402, 50.0/50.33 at 440
+                let fn = wide ? 74.7 : lerp(45.5, 50.17)   // shift and delete: 45.33/45.67 at 402, 50.0/50.33 at 440
                 frames.append(rect(side, fn))
                 let inner = row.count - 2
                 if inner == 7 {
@@ -281,13 +290,16 @@ final class KeyboardView: UIView {
                 }
                 frames.append(rect(W - side - fn, fn))
             default:
-                let small = lerp(43.33, 48), ret = lerp(93, 102.33)   // 123, emoji; return
+                let small = wide ? 51.3 : lerp(43.33, 48), ret = wide ? 111.2 : lerp(93, 102.33)   // 123, emoji; return
+                let layerW = wide ? 81 : small   // the Duo's 123 is wider than its globe
+                func width(_ k: KeyKind) -> CGFloat { if case .layer = k { return layerW }; return small }
                 var x = side
-                let fixed = row.filter { if case .char = $0 { return false }; return $0 != .space && $0 != .returnKey }.count
+                let fixed = row.filter { if case .char = $0 { return false }; return $0 != .space && $0 != .returnKey }
                 let charKeys = row.filter { if case .char = $0 { return true }; return false }.count
                 let hasSpace = row.contains(.space)
                 // without a space bar (URL fields) the extra keys share the room; with one they are small
-                let charW: CGFloat = hasSpace ? small : (W - 2 * side - ret - CGFloat(fixed) * (small + gap) - CGFloat(charKeys) * gap) / CGFloat(max(1, charKeys))
+                let fixedW = fixed.reduce(CGFloat(0)) { $0 + width($1) + gap }
+                let charW: CGFloat = hasSpace ? small : (W - 2 * side - ret - fixedW - CGFloat(charKeys) * gap) / CGFloat(max(1, charKeys))
                 for kind in row {
                     switch kind {
                     case .space:
@@ -303,7 +315,8 @@ final class KeyboardView: UIView {
                     case .char:
                         frames.append(rect(x, charW)); x += charW + gap
                     default:
-                        frames.append(rect(x, small)); x += small + gap
+                        let w = width(kind)
+                        frames.append(rect(x, w)); x += w + gap
                     }
                 }
             }
@@ -346,7 +359,7 @@ final class KeyboardView: UIView {
     // MARK: appearance
 
     private func title(for kind: KeyKind) -> (String?, UIImage?) {
-        let sym = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
+        let sym = UIImage.SymbolConfiguration(pointSize: Self.wideKeys ? 20 : 19, weight: .regular)   // Duo icons ~5% bigger
         switch kind {
         case .char(let c): return (shift != .off && layer_ == .letters && c.count == 1 ? c.uppercased() : c, nil)
         case .shift: return (nil, UIImage(systemName: shift == .locked ? "capslock.fill" : (shift == .on ? "shift.fill" : "shift"), withConfiguration: sym))
@@ -363,13 +376,15 @@ final class KeyboardView: UIView {
     }
 
     private func setFonts() {
+        // Duo: letters 27 (cap height 19 pt against our 16.4 at 23), "123" 18.5 (measured, wideKeys)
+        let w = Self.wideKeys, label: CGFloat = w ? 18.5 : 16
         for (def, v) in keys {
             switch def.kind {
-            case .char(let c): v.label.font = .systemFont(ofSize: c.count > 1 ? 16 : layer_ == .numpad ? 26 : layer_ == .letters ? 23 : 22, weight: .regular)
-            case .space: v.label.font = .systemFont(ofSize: 15, weight: .regular); v.label.adjustsFontSizeToFitWidth = true; v.label.minimumScaleFactor = 0.6
-            case .language: v.label.font = .systemFont(ofSize: 16, weight: .semibold)
-            case .returnKey: v.label.font = .systemFont(ofSize: 16, weight: .medium)
-            default: v.label.font = .systemFont(ofSize: 16, weight: .regular)
+            case .char(let c): v.label.font = .systemFont(ofSize: c.count > 1 ? label : layer_ == .numpad ? (w ? 30 : 26) : layer_ == .letters ? (w ? 27 : 23) : (w ? 26 : 22), weight: .regular)
+            case .space: v.label.font = .systemFont(ofSize: w ? 17 : 15, weight: .regular); v.label.adjustsFontSizeToFitWidth = true; v.label.minimumScaleFactor = 0.6
+            case .language: v.label.font = .systemFont(ofSize: label, weight: .semibold)
+            case .returnKey: v.label.font = .systemFont(ofSize: label, weight: .medium)
+            default: v.label.font = .systemFont(ofSize: label, weight: .regular)
             }
         }
     }

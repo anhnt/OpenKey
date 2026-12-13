@@ -17,7 +17,10 @@ int currentHotkey();                            // the Vietnamese/English switch
 std::string hotkeyDisplay(int hk);              // "Alt+Z", "Ctrl+Shift"; "Chưa đặt" for 0
 int engineKeyOfKeyval(guint keyval);            // GDK keyval -> the engine's (Mac) key code, -1 if none
 unsigned modsOf(GdkModifierType state);         // GDK modifiers -> hotkey bits
-/// Click, then press the shortcut: a key with modifiers (Alt+Z) or, when allowed, two or more modifiers alone.
+/// Same key and modifiers: the sound bit and the default's legacy high bits (0x7A000206) don't count.
+inline bool sameKeys(int a, int b) { return (a & 0xFFF) == (b & 0xFFF); }
+/// Click, then press the shortcut: a key with modifiers (Alt+Z) or, when allowed, two or more modifiers alone. Without
+/// modifiers-only (the emoji picker), the key needs Ctrl, Alt or Super: Shift+E would take every capital E.
 /// `set` gets the new value (without the sound bit). Esc cancels.
 GtkWidget* recorderNew(std::function<int()> get, std::function<void(int)> set, bool allowModifiersOnly, bool autoStart);
 void recorderRefresh(GtkWidget* recorder);
@@ -33,6 +36,7 @@ int vikeyInInputSources();   // -1 when the desktop's setting is unavailable
 void buildMain(GtkApplication* app);
 void buildGuide(GtkApplication* app, bool thenMain);
 void buildEmoji(GtkApplication* app);
+void setEmojiPicker(bool on);   // turning it on clears an emoji hotkey that is the switch hotkey's keys
 void presentAcknowledgements(GtkWidget* parent);
 void buildAcknowledgements(GtkApplication* app);
 void checkUpdate(GtkApplication* app, bool quiet);

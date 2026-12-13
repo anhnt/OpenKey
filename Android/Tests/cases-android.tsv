@@ -1,0 +1,15 @@
+# name	start	keys	expected   (keys: \b Delete, \n Return, {alt+z} the VI/EN key). Engine decisions since the first
+# Android parity pass, from Tools/autoswitch/rules/rules.tsv, typed through the phone keyboard (auto-correct on).
+os_vi_D48	vi	la voiws os 	la với ó 
+no_reopen_after_switch_D49	vi	xin {alt+z}hello{alt+z}\bs	xin hells
+toned_backspace_D50	vi	cos\bo 	co 
+tone_moves_onto_new_u_D52	vi	ab isw	ab iứ
+teencode_D53	vi	lamf zaayj 	làm zậy 
+teencode_z_D53	vi	zui zer 	zui zẻ 
+punct_backspace_keeps_word_D57	vi	vieejt.\b nam 	việt nam 
+docs_vi_D58	vi	xem docs nhes 	xem docs nhé 
+english_forms_D60	en	this get resets 	this get resets 
+enter_sends_shown_en_D62	en	data team lamf\n	data team lamf\n
+enter_after_space_D62	en	lamf \n	làm \n
+enter_sends_shown_vi_D62	vi	push\n	púh\n
+laugh_twice_D69	vi	his his 	hí hí 

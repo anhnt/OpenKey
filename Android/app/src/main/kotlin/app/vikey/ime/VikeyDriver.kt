@@ -32,6 +32,9 @@ object VikeyDriver {
     @JvmStatic external fun shouldCorrect(typed: String, cands: Array<String>): Boolean
     @JvmStatic external fun completions(prefix: String, vi: Int, max: Int): Array<String>
     @JvmStatic external fun wordScore(vi: Int, letters: String): Int
+    @JvmStatic external fun keepTyped(typed: String): Boolean
+    @JvmStatic external fun keepWord(typed: String): Boolean
+    @JvmStatic external fun isVietnameseSpelling(letters: String): Boolean
 }
 
 /** The letter keys of the layout, for the touch model: one byte + one rect (x, y, w, h) per key. */
@@ -74,5 +77,13 @@ class Driver {
         fun shouldCorrect(typed: String, c: List<Candidate>) = VikeyDriver.shouldCorrect(typed, c.map { it.packed() }.toTypedArray())
         fun completions(prefix: String, vietnamese: Boolean, max: Int = 6) = VikeyDriver.completions(prefix, if (vietnamese) 1 else 0, max).map(Candidate::unpack)
         fun wordScore(vietnamese: Boolean, letters: String) = VikeyDriver.wordScore(if (vietnamese) 1 else 0, letters)
+        /** Whether the keys make a word in that language's dictionary ("im" is Vietnamese, "thats" → "thát" is not). */
+        fun isWord(vietnamese: Boolean, letters: String) = wordScore(vietnamese, letters) > -1000
+        /** Typed letters that are never replaced: a Vietnamese spelling, chat shorthand, a name people type. */
+        fun keepTyped(typed: String) = VikeyDriver.keepTyped(typed)
+        /** The shorthand and names alone, without Vietnamese spellings (English mode: "mu" there is a slip for "my"). */
+        fun keepWord(typed: String) = VikeyDriver.keepWord(typed)
+        /** A valid Vietnamese syllable when typed in Telex ("im", "thanhj"). */
+        fun isVietnameseSpelling(letters: String) = VikeyDriver.isVietnameseSpelling(letters)
     }
 }

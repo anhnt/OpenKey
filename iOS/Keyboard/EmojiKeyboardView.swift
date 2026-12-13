@@ -176,8 +176,11 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
     override func layoutSubviews() {
         super.layoutSubviews()
         let W = bounds.width, H = bounds.height, M = Self.margin
-        // measured on the system emoji keyboard (iOS 26.5) at 402 and 440 pt; values in between are interpolated
-        func lerp(_ at402: CGFloat, _ at440: CGFloat) -> CGFloat { at402 + (W - 402) * (at440 - at402) / 38 }
+        // measured on the system emoji keyboard (iOS 26.5) at 402 and 440 pt; values in between are interpolated.
+        // Wider screens (iPhone Duo: 466 folded, 626 open) keep the 440 sizes and show more columns: carrying the
+        // 402→440 trend on squeezed the columns narrower than an emoji and pushed the titles into the field (Tony).
+        let Wm = min(W, 440)
+        func lerp(_ at402: CGFloat, _ at440: CGFloat) -> CGFloat { at402 + (Wm - 402) * (at440 - at402) / 38 }
         let fieldH: CGFloat = 40
         let backW: CGFloat = 44                                              // ‹ in the corner, the field after it
         back.frame = CGRect(x: 2, y: 9.33, width: backW, height: fieldH)

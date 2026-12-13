@@ -24,7 +24,13 @@ void otherKeyDown();
 /// A key release (not a modifier).
 void keyUp(Uint16 key);
 void click();                       // a click, cursor move or reset: ends the word
-void focusChanged(const std::string& app);   // app in front changed (per-app memory)
+/// The app in front changed: its X11 class (per-app memory, per-app auto switch) and instance name; both "" when
+/// Wayland gives no name for it.
+void focusChanged(const std::string& app, const std::string& name = "");
+bool frontExcluded();               // the app in front is an excluded app: keys go through untouched
+std::string appNow();               // the app at this focus ("" = unknown)
+int autoSwitchForFrontApp();        // auto switch for that app: its own choice, else the setting for every app
+void setAutoSwitchForFrontApp(bool on);
 void reloadSettings();
 void pollSettingsFile();
 void command(const std::string& line);   // "lang vi quiet" | "lang en user"

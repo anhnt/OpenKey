@@ -114,7 +114,16 @@ static void telexStyleFromOpenKey() {
     RegCloseKey(h);
 }
 
+/// An emoji hotkey saved before the recorder's rules (no Ctrl/Alt/Win, e.g. Shift+E, or the switch hotkey's keys) would
+/// eat typing or the switch: cleared, so the settings ask for a new one (Mac: Migration.clearInvalidEmojiHotkey).
+static void clearInvalidEmojiHotkey() {
+    int k = getInt(L"EmojiHotkey", 0); if (k == 0) return;
+    int sw = getInt(L"SwitchKeyStatus", 0); if (!sw) sw = 0x7A000206;
+    if ((k & 0x700) == 0 || (k & 0xFFF) == (sw & 0xFFF)) setInt(L"EmojiHotkey", 0);
+}
+
 void migrateFromOpenKey() {
+    clearInvalidEmojiHotkey();
     telexStyleFromOpenKey();
     if (has(L"MigratedFromOpenKey")) return;
     setInt(L"MigratedFromOpenKey", 1);

@@ -46,6 +46,9 @@ vikey_tool(undo_test ${AS}/driver/undo_test.cpp  ${AS}/driver vikey_engine)
 vikey_tool(touchsim  ${AS}/touch/touchsim.cpp    ${AS}/touch  vikey_engine)
 add_executable(surrounding_test Tests/surrounding_test.cpp)   # the IBus engine's delete limit (#32), no IBus needed
 target_include_directories(surrounding_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ibus)
+add_executable(prefs_test Tests/prefs_test.cpp ibus/Prefs.cpp)   # the settings file and the per-app lists, no IBus needed
+target_include_directories(prefs_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ibus)
+add_executable(emoji_usage_test Tests/emoji_usage_test.cpp)   # Frequently Used emoji, the same lists as Apple's (D68), no GTK needed
 
 option(VIKEY_IBUS "Build the IBus engine (needs libibus-1.0 + gtk4/libadwaita)" ON)
 if(VIKEY_IBUS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/ibus/CMakeLists.txt)

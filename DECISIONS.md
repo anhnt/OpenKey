@@ -5,6 +5,121 @@ Each entry records what was asked, what was decided, and its status. Newest firs
 
 Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built yet), **Rejected**.
 
+## 75. Android catches up with iOS (second parity pass)
+
+**Status:** Agreed (2026-12-10): built on branch `parity2/android`, not in a release yet.
+
+**Asked by Tony** (2026-12-10): "let's port all the features and changes/improvements from the iOS/macOS to the other platform. always use the iOS/macOS as the base for other platform (excluding platform specific stuff)". Android's base is the iOS keyboard and app. The first pass (D43, 1.0.26) matched iOS build 23; this one brings Android to iOS 1.0.6 (71).
+
+**Ported, as iOS has it**
+
+- Engine decisions D48-D53, D57, D58, D60-D62 and D69 were already on Android (the shared engine). They now have live cases on the phone (`Android/Tests/cases-android.tsv`), Enter (D62) included. D56 (Telex style) and D59 (: and ; stay) were already there too.
+- The suggestion models: the English and Vietnamese word counts and their next-word networks, and the next-word table. They are the iOS keyboard's own files, copied into the APK at build time and mapped in place. The network's loops run in native code. The APK grows from about 10 MB to 80 MB, the same files the iOS app carries.
+- Opening the keyboard reads no model (D64). The models are paged in on a background thread once the keyboard shows. The strip uses them only when they're ready, and they're marked not ready when it goes away.
+- The strip:
+  - next words after a space;
+  - English completions ranked by the words before (also in Vietnamese mode, for letters that can't be Vietnamese);
+  - Vietnamese completions re-ranked by the Vietnamese model;
+  - the possessive;
+  - letters on their way to a word aren't a typo.
+- Autocorrect reads slips onto neighbouring keys with the sentence (D63), with Decision 26's limits.
+- Key areas follow the sentence mid-word in English (D65) and Vietnamese (D66). A touch just above the space bar after a finished word types space.
+- The iOS 26.5 keyboard:
+  - its geometry: fixed margins and gaps, function keys growing with the width, taller keys on Pro Max-size phones;
+  - its colours, solid (Android has no glass);
+  - field layouts: @ and . for email, a number pad for number, phone and decimal fields, the 123 page for signed numbers, dates and times;
+  - fat-finger guessing only on letter keys;
+  - a tap on an empty strip never types the letter under it.
+- The corner element (LangMark): VI/EN in the strip's corner. Vikey's opening plays at most every 10 minutes, and a switch unfurls the language's name.
+- Space or Return on the 123 page goes back to ABC with the capital after ". ".
+- A touch cut off when the keyboard went away doesn't hold on to a key.
+- Nudges in the empty strip, with the same rules: a review invite after 100 clean auto switches, a bug report after the 2nd undo in a day.
+- The emoji keyboard:
+  - ‹ back;
+  - a grid 53 taller than the letters;
+  - the iOS 26.5 grid, with section titles per section and a circle behind the selected category;
+  - 30 Frequently Used, ranked like Apple's (D68), with Android's old scores carried over once;
+  - an empty search shows them;
+  - search results fill 84%;
+  - in search, Return is a green check and the keys are plain.
+- The app:
+  - the Feedback capsule in the header;
+  - the hidden menu (5 taps on the version), which now holds the diagnostics and their log, plus nudge previews;
+  - the version shows as version (build).
+
+**Adapted to Android**
+
+- The review invite opens the Play listing, as iOS opens the App Store's review page. It shows only when Vikey came from Google Play.
+- The number pads keep a Return column when the field has an action (Next, Done). Android apps don't put a Done bar above the pad as iOS apps do.
+- Web addresses get iOS's web search layout (the space bar and .), not its URL layout (. / .com, no space bar). Android's address bars, Chrome's too, are web-address fields that also take searches.
+- The decimal pad types "." (Android's number fields take that in every locale).
+- Found while testing, fixed: after a theme change (dark mode on or off), the first opening sized the keyboard's window without the system bar, and the bottom row sat under it until the keyboard was opened again.
+
+**Not ported**
+
+- Apple Intelligence (proofread, word fixes, AI next word): iOS FoundationModels; Android has no general on-device model.
+- D67 (each opening frees its views): Android's input method service keeps one view tree and builds a new one only on a configuration change; nothing from an old one stays. `Tests/memtest.py` checks it: over 40 openings with typing, the emoji keyboard and 4 rotations (after 10 that load what loads once), the Java heap and the total memory stayed flat (-0.5 MB, -0.8 MB) and so did the view count.
+- D70 and D71 (iOS's host-ping crash, the launch log), the tall-keyboard frame and the host's glass band: iOS keyboard-extension issues. The hidden menu's "Apple's review sheet": the nudge opens the Play listing instead.
+- The Twitter layout: Android has no such field type. iOS's URL layout: see web addresses above.
+- A teencode row: iOS has none (the Mac has one). Teencode is on, as on iOS.
+- #154 (the typing log records no keys by default): the Mac's typing log; Android's diagnostics log never records keys.
+
+**Tests.**
+- Live, on the emulator: `livetest.py` 39/39 (the nav bar check, 25 shared cases, 13 new Android cases; 8 cases that need desktop keys are skipped); `paritytest.py` 30/30 (also: with the tap model off, the D65 touch types u, as on iOS); `memtest.py` passes (flat over 40 openings).
+- JVM unit tests: 29/29. They cover the suggestion models against the iOS tests' expectations, Frequently Used against Apple's own lists, and the nudges' rules.
+- Model timing on the emulator: next words 2-4 ms (19 ms the first time), completions 1.5-2.3 ms, the next letter's odds under 0.1 ms, the next Telex key under 1.2 ms.
+
+**Details:** `Android/PLAN.md`.
+
+## 74. Linux catches up with the Mac (second parity pass)
+
+**Status:** Built 2026-12-10, not in a release yet. Asked by Tony (2026-12-10): "let's port all the features and changes/improvements from the iOS/macOS to the other platform. always use the iOS/macOS as the base for other platform (excluding platform specific stuff)". The base is the Mac app at 1.0.34 plus #154; the first pass (D45) stopped at 1.0.26.
+
+**Ported**
+
+- **Main window tabs** (Mac 1.0.30): Chung, Tự chuyển, Gõ tiếng Việt, Emoji, Loại trừ, with the Mac's rows, copy, order and defaults. The window fits the tab shown, reopens on the last one and scrolls only when a tab is taller than the screen.
+- **Excluded apps** (Mac 1.0.29-1.0.30): in the apps listed, every key goes to the app as typed (no Telex, no auto switch, no pre-edit, no emoji hotkey, no language memory); the switch hotkey still works. The list starts with Linux remote desktop clients (Remmina, TeamViewer, AnyDesk, RustDesk, VNC viewers, FreeRDP, Parsec, Moonlight, Citrix, Horizon, NoMachine, X2Go...). The tab shows only apps installed here (a `.desktop` entry for the app), one row per app; one "Thêm ứng dụng" button lists the apps open now, then "Chọn ứng dụng khác…" (every installed app, with search); "Mặc định" puts the list back.
+- **Auto switch per app** (Mac 1.0.29): the panel menu has "Tự chuyển ở <app>", or "<app>: đã loại trừ" in an excluded app. A choice equal to the setting for every app isn't kept.
+- **Gửi góp ý…** in the panel menu (Mac 1.0.25; Linux had only the window's row).
+- **Teencode setting** (D53): a "Chính tả teencode" row under Gõ tiếng Việt; the engine reads it (it was always on).
+- **Typing log key recording off by default** (#154): also the Mac's caption, and the log window's "Làm mới" and the question before "Xoá log…". The window reads only the end of the log.
+- **Frequently Used emoji ranked like Apple's** (D68): the Mac/iOS rule in `Linux/settings/EmojiUsage.h`; the old fading scores start the new list once, in the same order.
+- **Hotkey rules** (Mac, #59): the emoji hotkey needs Ctrl, Alt or Super (Shift+E would take every capital E); the two hotkeys never share keys, the default Alt+Z included (Linux compared with the default's old high bits and missed it); turning the picker on clears a collision left from before; a saved emoji hotkey that breaks these rules is cleared at start. Holding the emoji hotkey opens the picker once.
+- **Live cases** for the Mac's decisions since 1.0.26 (D48-D53, D56-D58, D60-D62, D69, letters kept on a restore), excluded apps and auto switch per app. The runner takes the shared cases' Windows key names ({down:alt}, {num1}, {home}), a setting per case and the language a case must end in.
+
+**What Linux can't do: excluded apps and auto switch per app in Wayland-only apps.** These follow the app in front, and Linux tells Vikey which app that is only for X11 windows: every app in an X11 session, XWayland apps on Wayland (the same limit per-app memory has, D45). On GNOME Wayland, GNOME Shell passes the text fields of every Wayland app to IBus through one input context of its own ("gnome-shell"), so an input method can't tell them apart. An app Vikey can't name is never excluded, follows the setting for every app, and the panel shows no per-app item for it. Most remote desktop clients on Linux run on X11/XWayland (TeamViewer, AnyDesk, VNC viewers, FreeRDP, Citrix, Horizon); Remmina and GNOME Connections run on Wayland by default, where only an X11 session (or `GDK_BACKEND=x11`) lets them be excluded.
+
+**Not ported (Mac-only):** Sparkle and installing updates, per-website memory (both approved as non-gaps in D46); the Mac's per-key front app and Spotlight lookups, ⌘, and the macOS 14/15 window sizing fixes; custom keyboard layouts (#130: Linux reads the character the layout types, not a key position, so the Mac's layout-language guess has no Linux twin); iPhone-only decisions (D59, D63-D67, D70, D71). D49-D52, D57, D58, D60, D61, D62 and D69 were already in the shared engine or the Linux core; they get live cases here.
+
+**Tests.** `Linux/check.sh` now also runs `emoji_usage_test` (the iOS golden lists: the same picks give Apple's lists) and `prefs_test` (the settings file, excluded apps, auto switch per app). Live typing in the Ubuntu 24.04 VM (GNOME Wayland) from the installed package: 68/70. The two that fail also fail on main (41/49 there): `telex_basic`, the first case, gets the runner's own start-up keys because the test window doesn't have the keyboard focus yet, and `restore_then_home_moves` (Home right after a restored word) types the letter at the end.
+
+## 73. Windows catches up with the Mac (second parity pass)
+
+**Status:** Agreed (built 2026-12-10), not in a Windows release yet.
+
+**Asked by Tony** (2026-12-10): "let's port all the features and changes/improvements from the iOS/macOS to the other platform. always use the iOS/macOS as the base for other platform (excluding platform specific stuff)". The Mac app at this point is the base: every change since D44 (1.0.26) that isn't Mac-only.
+
+**Ported (Windows)**
+
+- **Main window with tabs** (Mac 1.0.30): Chung, Tự chuyển, Gõ tiếng Việt, Emoji, Loại trừ, with the Mac's icons, rows, copy, order and defaults. The window fits each tab and opens on the last tab. It keeps its top edge, unless a taller tab would go past the bottom of the screen: then it moves up. A tab taller than the screen stops at its edge and scrolls (#51).
+- **Teencode row** ("Chính tả teencode", D53, on by default). Until now the Windows core never read the setting, so teencode was always on.
+- **Excluded apps** (Mac 1.0.29/1.0.30). In the listed apps, Vikey leaves every key alone: no Telex, no auto switch, no Backspace undo, no emoji hotkey, and no language memory. The switch hotkey still works. Apps are matched by exe name. The list starts with the Windows remote-desktop clients: Remote Desktop Connection, the Remote Desktop client and Windows App sessions, TeamViewer, AnyDesk, RustDesk, Parsec, VNC viewers, Citrix Workspace, VMware Horizon, Moonlight. The tab shows only installed apps, with one "Thêm ứng dụng" menu (apps with a window open, then "Chọn ứng dụng khác…") and "Mặc định".
+- **Auto switch per app in the tray menu** (Mac 1.0.29): "Tự chuyển ở <app>" for the app in front, or "<app>: đã loại trừ". A choice equal to the global setting isn't stored. Clicking the tray icon no longer makes the taskbar the app in front.
+- **Typing log** (#154): recording each word's keys is off by default, with the Mac's note. The window reads only the last 300 events, on a background thread: on Windows the thread that draws the windows also runs the keyboard hook.
+- **Frequently Used emoji ranked like Apple's** (D68), the same rule as the Mac panel. The old fading scores start the list once.
+- **Hotkeys** (Mac #59): holding the emoji hotkey opens or closes the picker once. The switch hotkey can't take the emoji picker's keys while the picker is on, and the emoji hotkey can't take the switch hotkey's keys, the default Alt+Z included. An emoji hotkey saved before these rules is cleared at launch.
+- **Less work per key** (Mac 1.0.31): the per-app and per-site language table is written to the registry after the key, not inside the keyboard hook.
+- **Typing** already in the shared engine and the Windows core: D48, D49, D50, D51, D52, D53, D56, D57, D58, D60, D61, D62, D69 and the literal restore of 1.0.32 (dessert, currentState). Each now has Windows live cases, most of them the Mac's.
+
+**Not ported (Mac-only)**
+
+- Sparkle (Windows has its own updater), the ⌘, shortcut (no app menu on Windows), custom keyboard layouts (#130, macOS layout API; Windows reads the layout's language id and has no such bug), Dvorak/AZERTY hotkeys (the macOS layout-compat path), turning the event tap back on (macOS turns a slow tap off; Windows gives no such event), asking the window server once per key, and the SwiftUI window-size fixes.
+- The emoji caret redrawing only itself (Mac 1.0.31): the Windows picker draws a frame with Direct2D twice a second, a small cost.
+
+**Verified.** Windows 11 ARM64 VM: live typing test 78/78 (the 33 cases before and 45 new: Enter, Backspace, arrows, teencode on and off, Simple Telex, excluded apps, auto switch per app). Emoji ranking test 9/9 (`Windows/Tests/emoji_usage_test.cpp`: the same lists as Apple's code for the same picks; `check.ps1` runs it). No engine change: `Tools/autoswitch/check.sh` passes before and after. Every new screen checked by hand: the five tabs, the excluded apps menu, file picker and a long scrolled list, the tray menu, the typing log window.
+
+---
+
 ## 72. Keyboards in the "Nâng cao" tab: the user chooses which keyboards Vikey types on (Mac)
 
 **Status:** Proposed (pull request). Not in a build yet.

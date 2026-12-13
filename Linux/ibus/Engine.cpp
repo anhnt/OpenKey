@@ -19,6 +19,7 @@
 #include "Crash.h"
 #include "KeyMap.h"
 #include "Surrounding.h"
+#include "AppInfo.h"
 #ifdef VIKEY_HAVE_X11
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -29,7 +30,7 @@
 #endif
 using namespace vikey;
 
-typedef struct { IBusEngine parent; guint caps; gboolean enabled; IBusPropList* props; IBusProperty *pLang, *pAuto, *pOpen, *pLog, *pGuide, *pUpdate, *pAbout; guint64 shown; } VikeyEngine;   // shown: what the panel has (0 = unknown)
+typedef struct { IBusEngine parent; guint caps; gboolean enabled; IBusPropList* props; IBusProperty *pLang, *pAuto, *pAppAuto, *pAppExcluded, *pOpen, *pLog, *pGuide, *pFeedback, *pUpdate, *pAbout; guint64 shown; std::string* appShown; } VikeyEngine;   // shown: what the panel has (0 = unknown); appShown: the app its per-app item is for
 typedef struct { IBusEngineClass parent; } VikeyEngineClass;
 static GType vikey_engine_get_type();
 #define VIKEY_TYPE_ENGINE (vikey_engine_get_type())
@@ -130,7 +131,10 @@ static void commitPendingEmoji() {
 }
 
 // ---- the app in front (per-app memory): X11 / XWayland only -----------------------------------------
-static std::string frontAppX11() {
+/// The focused X11 window's class (WM_CLASS res_class), and its instance name in *instance; "" for both when the
+/// focus is on a Wayland window (XWayland then has no X focus window with a class).
+static std::string frontAppX11(std::string* instance = nullptr) {
+    if (instance) instance->clear();
 #ifdef VIKEY_HAVE_X11
     static Display* d = nullptr; static bool tried = false;
     if (!d && !tried) {
@@ -147,7 +151,7 @@ static std::string frontAppX11() {
     Window w = 0; int revert = 0; XGetInputFocus(d, &w, &revert);
     for (int depth = 0; w && w != PointerRoot && w != DefaultRootWindow(d) && depth < 8; depth++) {   // None / PointerRoot: no window has the focus
         XClassHint h = {};
-        if (XGetClassHint(d, w, &h)) { std::string name = h.res_class ? h.res_class : ""; if (h.res_class) XFree(h.res_class); if (h.res_name) XFree(h.res_name); if (!name.empty()) return name; }
+        if (XGetClassHint(d, w, &h)) { std::string name = h.res_class ? h.res_class : ""; if (instance) *instance = h.res_name ? h.res_name : ""; if (h.res_class) XFree(h.res_class); if (h.res_name) XFree(h.res_name); if (!name.empty()) return name; }
         Window root = 0, parent = 0, *kids = nullptr; unsigned n = 0;
         if (!XQueryTree(d, w, &root, &parent, &kids, &n)) break; if (kids) XFree(kids); w = parent;
     }
@@ -166,6 +170,26 @@ static std::string hotkeyLabel() {   // "Alt+Z" (same names as vikey-settings)
     int k = hk & 0xFF; if (k != 0xFE) { for (auto& e : N) if (e.k == k) s += e.n; } else if (!s.empty()) s.pop_back();
     return s;
 }
+/// The menu's item for the app in front (the Mac's "Tự chuyển ở <app>", or "<app>: đã loại trừ"); hidden for an app
+/// Wayland gives no name for. Its name comes from the app's .desktop entry, looked up off the key path (an idle).
+static guint _appPropIdle = 0;
+static void updateAppProp(VikeyEngine* e, bool now) {
+    if (!e || !e->pAppAuto) return;
+    std::string app = core::appNow(); bool excluded = core::frontExcluded(); int on = core::autoSwitchForFrontApp();
+    std::string key = app + (excluded ? "|x" : "|") + (on ? "1" : "0");
+    if (*e->appShown == key) return;
+    if (!now) { if (!_appPropIdle) _appPropIdle = g_idle_add([](gpointer) -> gboolean { _appPropIdle = 0; updateAppProp(_active, true); return G_SOURCE_REMOVE; }, nullptr); return; }
+    *e->appShown = key;
+    std::string name = app.empty() ? "" : apps::displayName(app);
+    bool showAuto = !app.empty() && !excluded, showExcl = !app.empty() && excluded;
+    ibus_property_set_label(e->pAppAuto, ibus_text_new_from_string(("Tự chuyển ở " + name).c_str()));
+    ibus_property_set_state(e->pAppAuto, on ? PROP_STATE_CHECKED : PROP_STATE_UNCHECKED);
+    ibus_property_set_visible(e->pAppAuto, showAuto);
+    ibus_engine_update_property(IBUS_ENGINE(e), e->pAppAuto);
+    ibus_property_set_label(e->pAppExcluded, ibus_text_new_from_string((name + ": đã loại trừ").c_str()));
+    ibus_property_set_visible(e->pAppExcluded, showExcl);
+    ibus_engine_update_property(IBUS_ENGINE(e), e->pAppExcluded);
+}
 /// Brings the panel's menu up to date. Runs after every key, so it only sends what changed: each update is a D-Bus
 /// round of messages to the panel, and two of them per key made typing heavier for the whole desktop.
 static void updateLangProp(VikeyEngine* e) {
@@ -175,6 +199,7 @@ static void updateLangProp(VikeyEngine* e) {
     std::string label = "Tiếng Việt   " + hotkeyLabel();   // the Mac's "Tiếng Việt  ⌥Z", a switch on in Vietnamese
     guint64 now = ((guint64)std::hash<std::string>()(label) << 4) | (vi ? 1 : 0) | (autoOn ? 2 : 0) | (logOn ? 4 : 0) | 8;
     guint64 was = e->shown;
+    updateAppProp(e, false);   // first: the app in front can change alone (its own cache keeps this cheap)
     if (now == was) return;
     e->shown = now;
     if (was == 0 || (now >> 4) != (was >> 4) || ((now ^ was) & 1)) {
@@ -191,14 +216,17 @@ static void buildProps(VikeyEngine* e) {
     e->pLang = ibus_property_new("lang", PROP_TYPE_TOGGLE, ibus_text_new_from_string("Tiếng Việt"), nullptr, ibus_text_new_from_string("Chuyển Anh/Việt (Alt+Z)"), TRUE, TRUE, PROP_STATE_CHECKED, nullptr);
     ibus_property_set_symbol(e->pLang, ibus_text_new_from_string("V"));
     e->pAuto = ibus_property_new("auto", PROP_TYPE_TOGGLE, ibus_text_new_from_string("Tự chuyển Anh/Việt"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_CHECKED, nullptr);
+    e->pAppAuto = ibus_property_new("appauto", PROP_TYPE_TOGGLE, ibus_text_new_from_string("Tự chuyển ở"), nullptr, nullptr, TRUE, FALSE, PROP_STATE_CHECKED, nullptr);
+    e->pAppExcluded = ibus_property_new("appexcluded", PROP_TYPE_NORMAL, ibus_text_new_from_string("đã loại trừ"), nullptr, nullptr, FALSE, FALSE, PROP_STATE_UNCHECKED, nullptr);
     e->pOpen = ibus_property_new("open", PROP_TYPE_NORMAL, ibus_text_new_from_string("Mở Vikey…"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
+    e->pFeedback = ibus_property_new("feedback", PROP_TYPE_NORMAL, ibus_text_new_from_string("Gửi góp ý…"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
     e->pLog = ibus_property_new("log", PROP_TYPE_NORMAL, ibus_text_new_from_string("Xem nhật ký gõ…"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
     e->pGuide = ibus_property_new("guide", PROP_TYPE_NORMAL, ibus_text_new_from_string("Hướng dẫn…"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
     e->pUpdate = ibus_property_new("update", PROP_TYPE_NORMAL, ibus_text_new_from_string("Kiểm tra cập nhật…"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
     e->pAbout = ibus_property_new("about", PROP_TYPE_NORMAL, ibus_text_new_from_string("Giới thiệu Vikey"), nullptr, nullptr, TRUE, TRUE, PROP_STATE_UNCHECKED, nullptr);
     // the Mac menu bar's order; the typing log is a debug item there (Gỡ lỗi), shown only while logging is on
     ibus_property_set_visible(e->pLog, prefs::getInt("TypingLogEnabled", 0) != 0);
-    for (IBusProperty* p : {e->pLang, e->pAuto, e->pOpen, e->pGuide, e->pUpdate, e->pAbout, e->pLog}) { g_object_ref_sink(p); ibus_prop_list_append(e->props, p); }
+    for (IBusProperty* p : {e->pLang, e->pAuto, e->pAppAuto, e->pAppExcluded, e->pOpen, e->pGuide, e->pFeedback, e->pUpdate, e->pAbout, e->pLog}) { g_object_ref_sink(p); ibus_prop_list_append(e->props, p); }
 }
 static void launchSettings(const char* arg, const char* arg2) {
     gchar* argv[] = {(gchar*)"vikey-settings", (gchar*)arg, (gchar*)arg2, nullptr};
@@ -225,7 +253,10 @@ static gboolean vikey_process_key_event(IBusEngine* engine, guint keyval, guint 
     // secure input: no Telex, no auto switch, and the core never sees them, so the typing log can't record them
     guint purpose = 0, hints = 0; ibus_engine_get_content_type(engine, &purpose, &hints);
     if (purpose == IBUS_INPUT_PURPOSE_PASSWORD || purpose == IBUS_INPUT_PURPOSE_PIN) { core::otherKeyDown(); flushPre(); return FALSE; }
-    if (_appPending) { _appPending = false; std::string app = frontAppX11(); if (!app.empty() && app != core::frontApp()) core::focusChanged(app); }
+    if (_appPending) {   // X has moved its focus by now: the app may differ from focus_in's, also a Wayland app ("") after an X11 one
+        _appPending = false; std::string inst, app = frontAppX11(&inst);
+        if (app != core::appNow()) core::focusChanged(app, inst);
+    }
     MappedKey m = engineKey(keyval);
     // a key we don't model: one that types a character (KP_Add, EuroSign...) ends the word, or the next letter would
     // join the word before it ("a", KP_Add, "a" gave "aâ"); F-keys and media keys don't
@@ -235,6 +266,7 @@ static gboolean vikey_process_key_event(IBusEngine* engine, guint keyval, guint 
     bool consumed = core::keyDown(m.key, m.shift || (flags & core::F_SHIFT), flags);
     _keyval = _keyHw = 0;
     updateLangProp(e);
+    if (!consumed && core::frontExcluded()) { flushPre(); return FALSE; }   // an excluded app gets the key as typed (no pre-edit of ours either)
     _lastOutputUs = g_get_monotonic_time();
     if (!consumed && preeditMode()) {   // the key goes to the app: in pre-edit mode, type it ourselves, after the pre-edit
         if (!(flags & (core::F_CONTROL | core::F_ALT | core::F_WIN))) {
@@ -250,9 +282,9 @@ static void vikey_focus_in(IBusEngine* engine) {
     VikeyEngine* e = (VikeyEngine*)engine; _active = e; _surroundingSeen = false; _reportedCursor = -1; _pre.clear();
     ibus_engine_get_surrounding_text(engine, nullptr, nullptr, nullptr);   // asks this field to send its text (apps that can, do)
     ibus_engine_register_properties(engine, e->props);
-    e->shown = 0;   // the panel took the list again: send everything once
-    std::string app = frontAppX11();
-    core::focusChanged(app);
+    e->shown = 0; e->appShown->clear();   // the panel took the list again: send everything once
+    std::string inst, app = frontAppX11(&inst);
+    core::focusChanged(app, inst);
     _appPending = true;
     updateLangProp(e);
     commitPendingEmoji();
@@ -271,6 +303,8 @@ static void vikey_property_activate(IBusEngine* engine, const gchar* name, guint
     VikeyEngine* e = (VikeyEngine*)engine;
     if (!strcmp(name, "lang")) core::setLanguageByUser(state == PROP_STATE_CHECKED ? 1 : 0);
     else if (!strcmp(name, "auto")) { prefs::setInt("AutoSwitchByTyping", state == PROP_STATE_CHECKED ? 1 : 0); core::reloadSettings(); }
+    else if (!strcmp(name, "appauto")) core::setAutoSwitchForFrontApp(state == PROP_STATE_CHECKED);
+    else if (!strcmp(name, "feedback")) { gchar* argv[] = {(gchar*)"xdg-open", (gchar*)"https://vikey.app/feedback?platform=linux&v=" VIKEY_VERSION, nullptr}; g_spawn_async(nullptr, argv, nullptr, (GSpawnFlags)(G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL), nullptr, nullptr, nullptr, nullptr); }
     else if (!strcmp(name, "open")) launchSettings("");
     else if (!strcmp(name, "log")) launchSettings("--log");
     else if (!strcmp(name, "guide")) launchSettings("--guide");
@@ -278,7 +312,7 @@ static void vikey_property_activate(IBusEngine* engine, const gchar* name, guint
     else if (!strcmp(name, "about")) launchSettings("--about");
     updateLangProp(e);
 }
-static void vikey_engine_init(VikeyEngine* e) { e->caps = 0; e->enabled = FALSE; e->shown = 0; buildProps(e); }
+static void vikey_engine_init(VikeyEngine* e) { e->caps = 0; e->enabled = FALSE; e->shown = 0; e->appShown = new std::string(); buildProps(e); }
 static void vikey_engine_class_init(VikeyEngineClass* klass) {
     IBusEngineClass* c = IBUS_ENGINE_CLASS(klass);
     _parentClass = IBUS_ENGINE_CLASS(g_type_class_peek_parent(klass));
