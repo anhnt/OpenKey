@@ -1962,6 +1962,7 @@ struct AsEngineState {
     Byte index, stateIndex;
     bool tempDisable, useSpellingBefore, wordStartOk, statesLost;
     int dropN; int dropPos[AS_MAX_DROPS]; Uint32 dropKey[AS_MAX_DROPS];
+    Uint32 doubleKeys[MAX_BUFF]; int doubleCount, doubleFirst; bool doubleBoth;
     int spaceCount, checkSpelling, language;
     vector<Uint32> longWord, special, statesData;
     list<vector<Uint32>> typing;
@@ -1975,6 +1976,8 @@ static void asSaveState(AsEngineState& st) {
     st.tempDisable = tempDisableKey; st.useSpellingBefore = _useSpellCheckingBefore;
     st.wordStartOk = _asWordStartOk;
     st.dropN = _asDropN; memcpy(st.dropPos, _asDropPos, sizeof(_asDropPos)); memcpy(st.dropKey, _asDropKey, sizeof(_asDropKey));
+    memcpy(st.doubleKeys, _asDoubleKeys, sizeof(_asDoubleKeys));
+    st.doubleCount = _asDoubleCount; st.doubleFirst = _asDoubleFirst; st.doubleBoth = _asDoubleBoth;
     st.spaceCount = _spaceCount; st.checkSpelling = vCheckSpelling;
     st.language = vLanguage;
     st.longWord.swap(_longWordHelper);
@@ -1991,6 +1994,8 @@ static void asRestoreState(AsEngineState& st) {
     tempDisableKey = st.tempDisable; _useSpellCheckingBefore = st.useSpellingBefore;
     _asWordStartOk = st.wordStartOk;
     _asDropN = st.dropN; memcpy(_asDropPos, st.dropPos, sizeof(_asDropPos)); memcpy(_asDropKey, st.dropKey, sizeof(_asDropKey));
+    memcpy(_asDoubleKeys, st.doubleKeys, sizeof(_asDoubleKeys));
+    _asDoubleCount = st.doubleCount; _asDoubleFirst = st.doubleFirst; _asDoubleBoth = st.doubleBoth;
     _spaceCount = st.spaceCount; vCheckSpelling = st.checkSpelling;
     vLanguage = st.language;
     _longWordHelper.swap(st.longWord);
