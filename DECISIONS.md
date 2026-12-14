@@ -9,7 +9,9 @@ Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built
 
 **Status:** Agreed (2026-11-02): a bug fix, branch fix/click-listen-only-tap.
 
-**Problem.** On a Mac short of memory (swap almost full) the pointer froze, then jumped, with a Bluetooth mouse and with a Bolt receiver alike. With Vikey quit it moved smoothly. The event tap took clicks as well as keys, and held each one until Vikey's main thread answered; macOS's tap statistics showed seconds. macOS keeps events in order, so the pointer moves after a held click waited too.
+**Problem.** On a Mac short of memory (swap almost full) the pointer froze, then jumped, with a Bluetooth mouse and with a Bolt receiver alike. With Vikey quit it moved smoothly. The event tap took clicks as well as keys, and as an active tap macOS held each click until Vikey's main thread answered. Exactly how that slowed the pointer was not measured: with Vikey's main thread paused for 5 s, pointer moves still arrived within 4 ms.
+
+**Measured (2026-11-03, with the fix).** Over 30 s of moving the mouse, moves reached the end of the session event chain with median 1.0 ms, p95 3.5 ms, max 18 ms, none over 50 ms; the same with Vikey quit. The user found the pointer smooth with Vikey running.
 
 **Fix.** Clicks get their own listen-only tap: macOS passes them on without waiting, and Vikey still sees each one. Vikey never changed or swallowed a click, so nothing is lost. A key first handles the clicks that came before it (their run loop source is also in a private mode the key callback runs), so a click still ends the word typed before it. If macOS refuses the listen-only tap, clicks stay on the keyboard tap as before.
 
