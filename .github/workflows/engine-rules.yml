@@ -32,6 +32,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check macOS text replacement
+        run: bash Tools/macos/check.sh
       - name: Build the Vikey app
         run: |
           brew install xcodegen

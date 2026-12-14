@@ -29,6 +29,8 @@ static void PlaySwitchSound(int language) {
 #define VIKEY_EVENT_TAG 0x0F341991
 #define VIKEY_BUNDLE [[NSBundle mainBundle] bundleIdentifier]
 
+static NSString* const kSpotlightBundleIdentifier = @"com.apple.Spotlight";
+
 // The app being typed in, asked once per key: each lookup is a round trip to the window server,
 // and one key can need it several times (KeyFrontApp, below).
 #define FRONT_APP KeyFrontApp()
@@ -81,7 +83,7 @@ extern "C" {
                                @"com.sublimetext.2",
                              ];
     
-    NSArray* _recommendWorkaroundDisabledApp = @[@"com.apple.Spotlight"];
+    NSArray* _recommendWorkaroundDisabledApp = @[kSpotlightBundleIdentifier];
     
     CGEventSourceRef myEventSource = NULL;
     vKeyHookState* pData;
@@ -500,13 +502,17 @@ extern "C" {
     }
 
     static BOOL ScanForSpotlight() {
+        NSRunningApplication* spotlight = [NSRunningApplication runningApplicationsWithBundleIdentifier:kSpotlightBundleIdentifier].firstObject;
+        if (!spotlight) return false;
+        pid_t spotlightPID = spotlight.processIdentifier;
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
                                                                         kCGNullWindowID));
         // The Spotlight icon in the menu bar (macOS 15) is a Spotlight-owned window too: skip status items
         NSInteger statusLevel = CGWindowLevelForKey(kCGStatusWindowLevelKey);
         for (NSDictionary *window in windows) {
             if ([[window objectForKey:(__bridge NSString *)kCGWindowLayer] integerValue] == statusLevel) continue;
-            if ([[window objectForKey:(__bridge NSString *)kCGWindowOwnerName] isEqualToString:@"Spotlight"]) {
+            // The owner name can differ from "Spotlight"; the PID identifies the window's process.
+            if ([[window objectForKey:(__bridge NSString *)kCGWindowOwnerPID] intValue] == spotlightPID) {
                 return true;
             }
         }
@@ -711,7 +717,11 @@ extern "C" {
         }
 
         if (pData->backspaceCount > 0 && shouldUseSelectionReplacement(FRONT_APP)) {
-            for (_i = 0; _i < pData->backspaceCount; _i++) {
+            // Overwrite Spotlight's selected completion first. Otherwise Shift+Left shrinks that selection.
+            // The extra Shift+Left includes the temporary space in the replacement.
+            const UniChar placeholder = 0x202F;
+            PostText(&placeholder, 1);
+            for (_i = 0; _i <= pData->backspaceCount; _i++) {
                 SendShiftAndLeftArrow();
             }
             pData->backspaceCount = 0;
