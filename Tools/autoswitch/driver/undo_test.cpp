@@ -8,19 +8,27 @@ int vLanguage = 1, vSwitchKeyStatus = 0, vCheckSpelling = 1, vUseModernOrthograp
     vFixRecommendBrowser = 1, vUseSmartSwitchKey = 1, vOtherLanguage = 1, vAutoSwitchByTyping = 1;
 static Uint16 K(char c) { static const Uint16 L[26] = {KEY_A,KEY_B,KEY_C,KEY_D,KEY_E,KEY_F,KEY_G,KEY_H,KEY_I,KEY_J,KEY_K,KEY_L,KEY_M,KEY_N,KEY_O,KEY_P,KEY_Q,KEY_R,KEY_S,KEY_T,KEY_U,KEY_V,KEY_W,KEY_X,KEY_Y,KEY_Z};
     return c == ' ' ? KEY_SPACE : c == '\n' ? KEY_RETURN : c == '<' ? KEY_DELETE : c == ',' ? KEY_COMMA : c == '.' ? KEY_DOT : L[c - 'a']; }
-static std::string type(const char* keys) {
+static std::string type(const char* keys, bool scoreEachKey) {
     VikeyDriver d; vLanguage = 1; d.resetContext(); std::u16string t;
+    std::string prefix;
     for (const char* p = keys; *p; p++) {
         if (*p == '|') { d.manualSwitch(0); continue; }
         if (*p == '!') { vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0); continue; }   //what the desktop apps send on a click
         const bool shift = *p >= 'A' && *p <= 'Z';
         const char letter = shift ? char(*p + ('a' - 'A')) : *p;
-        VKEdit e = d.press(K(letter), shift, 0); for (int i = 0; i < e.deleteCount && !t.empty(); i++) t.pop_back(); t += e.text; }
+        VKEdit e = d.press(K(letter), shift, 0); for (int i = 0; i < e.deleteCount && !t.empty(); i++) t.pop_back(); t += e.text;
+        if (scoreEachKey && letter >= 'a' && letter <= 'z') {
+            prefix += letter;
+            vAutoSwitchWordScore(1, prefix.c_str(), nullptr, nullptr);
+        } else prefix.clear();
+    }
     std::string o; for (char16_t c : t) { unsigned u = c; if (u < 0x80) o += (char)u; else if (u < 0x800) { o += (char)(0xC0 | u >> 6); o += (char)(0x80 | (u & 63)); } else { o += (char)(0xE0 | u >> 12); o += (char)(0x80 | ((u >> 6) & 63)); o += (char)(0x80 | (u & 63)); } }
     return o;
 }
 int main() {
-    struct { const char* keys; const char* want; const char* why; } cases[] = {
+    struct { const char* keys; const char* want; const char* why; bool scoreEachKey = false; } cases[] = {
+        {"Terrible ", "Terrible ", "keep the capital when restoring a doubled tone key"},
+        {"Terrible ", "Terrible ", "suggestion scoring after each letter keeps the capital", true},
         {"currentState ", "currentState ", "restore the full identifier at the boundary"},
         {"currentState <", "currentState", "first Backspace: only the space goes, the fix stays"},
         {"currentState <<", "curentState", "second Backspace: Undo restores the pre-boundary spelling"},
@@ -56,7 +64,7 @@ int main() {
         {"his his <,", "hí hí,", "Backspace to add a comma keeps both (D69)"},
     };
     int fails = 0;
-    for (auto& c : cases) { std::string got = type(c.keys); if (got != c.want) { fails++; printf("FAIL: '%s' -> '%s', want '%s' (%s)\n", c.keys, got.c_str(), c.want, c.why); } }
+    for (auto& c : cases) { std::string got = type(c.keys, c.scoreEachKey); if (got != c.want) { fails++; printf("FAIL: '%s' -> '%s', want '%s' (%s)\n", c.keys, got.c_str(), c.want, c.why); } }
     printf("undo after fix, switch, click: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

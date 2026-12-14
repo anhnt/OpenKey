@@ -154,7 +154,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         if keyboard.haptics { keyboard.feedback.start() }
         if Diag.on { startStallWatch() }
         if Diag.on {
-            KBLog.add("open: fullAccess=\(hasFullAccess) haptics=\(keyboard.haptics) field=\(proxy.keyboardType?.rawValue ?? -1) return=\(proxy.returnKeyType?.rawValue ?? -1) width=\(Int(view.bounds.width))")
+            KBLog.add("open: fullAccess=\(hasFullAccess) haptics=\(keyboard.haptics) field=\(proxy.keyboardType?.rawValue ?? -1) return=\(proxy.returnKeyType?.rawValue ?? -1) width=\(Int(view.bounds.width)) screen=\(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height))")
         }
     }
 
@@ -181,11 +181,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        let browsingEmoji = emojiView.map { !$0.isHidden && !$0.searching } ?? false
-        if hasAppeared {   // before it appears, viewWillAppear sets the height (see viewDidLoad)
-            heightConstraint?.constant = KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact)
-                + (browsingEmoji ? EmojiKeyboardView.extraHeight : 0)
-        }
+        if hasAppeared || comingUp { syncHeight() }   // before viewWillAppear, it sets the height (see viewDidLoad)
         keyboard?.setNeedsLayout()
         if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { refresh() }
     }
@@ -195,6 +191,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
     /// Only while the keyboard comes up, and never longer than 0.3 s (a host that keeps another height still gets keys).
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        // a new width, the height for it: the Duo opened or folded under the keyboard, or it went beside another app
+        if hasAppeared || comingUp { syncHeight() }
         guard comingUp, let h = heightConstraint?.constant else { return }
         setContentVisible(abs(view.bounds.height - h) <= 2)
     }
@@ -233,9 +231,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         KeyboardView.barOn = suggestionsOn || autoCorrectOn
         Diag.on = d.bool(forKey: VKSettings.Key.diagnostics)
         keyboard?.diagnostics = Diag.on ? String(localized: "Gõ để xem thông số") : nil
-        let browsingEmoji = emojiView.map { !$0.isHidden && !$0.searching } ?? false
-        heightConstraint?.constant = KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact)
-            + (browsingEmoji ? EmojiKeyboardView.extraHeight : 0)
+        syncHeight()
         keyboard?.setNeedsLayout()
         keyboard?.haptics = haptics && hasFullAccess   // haptics need Full Access; without it keys click
     }
@@ -315,6 +311,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
         super.viewDidAppear(animated)
         keyboard.animatesLanguage = true
         hasAppeared = true
+        syncHeight()   // the traits or the width changed while it came up
         comingUp = false; setContentVisible(true)
         LaunchRecorder.shown(fullAccess: hasFullAccess)
         // the suggestion models, paged in now the keyboard is up; the strip uses them from then on (SuggestLM.warmUp)
@@ -328,14 +325,14 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
     private let nudges = Nudges()
     private var nudgeWired = false
     /// The nudge due, if any, a moment from now, on an empty strip while no word is being typed.
-    private func nudgeSoon(afterUndo: Bool = false, after delay: Double = 0.8) {
+    private func nudgeSoon(after delay: Double = 0.8) {
         if !nudgeWired {
             nudgeWired = true
             keyboard.onNudge = { [weak self] k, acted in if acted { self?.nudges.acted(k) } else { self?.nudges.closed(k) } }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.keyboard.suggestions.isEmpty, self.wordPrefix.isEmpty, self.keyboard.bar.nudge == nil,
-                  let k = self.nudges.due(afterUndo: afterUndo) else { return }
+                  let k = self.nudges.due() else { return }
             self.nudges.shown(k)
             self.keyboard.bar.showNudge(k)
         }
@@ -463,7 +460,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             if keyboard.layer_ == .numbers || keyboard.layer_ == .symbols { keyboard.layer_ = .letters }   // like space: a new line starts on ABC (Tony)
             type("\n")
         case .backspace:
-            if undoCorrection() { nudges.undone(); nudgeSoon(afterUndo: true); break }
+            if undoCorrection() { nudges.undone(); break }
             backspace()
         case .shift:
             let t = now
@@ -475,7 +472,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             keyboard.layer_ = l
             if l == .letters { updateAutoShift(lastContext ?? "") }   // back on ABC after a new line or ". ": the capital shows
         case .language:
-            nudges.manualSwitch(); nudgeSoon(afterUndo: true)
+            nudges.manualSwitch()
             lastCorrection = nil
             driver.manualSwitch(at: now)
             fieldLanguage = nil
@@ -555,7 +552,7 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             wordCaps = min(wordCaps, wordPrefix.count)
         }
         let e = driver.backspace(at: now)
-        if e.languageChanged { nudges.undone(); nudgeSoon(afterUndo: true) }   // Backspace put back what an auto switch changed
+        if e.languageChanged { nudges.undone() }   // Backspace put back what an auto switch changed
         apply(e)
     }
 
@@ -604,7 +601,8 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
             let hold = max(0, Diag.touchUp - Diag.touchStart) * 1000, work = max(0, end - Diag.touchUp) * 1000
             keyboard.diagnostics = "finger down \(Self.time(hold)) · lift→text \(Self.time(work)) · read \(Self.time(Diag.readMs))\n"
                 + "vibrations \(Diag.haptics) · touches \(Diag.touches) · edits \(Diag.edits)"
-            KBLog.add("key=\(Diag.lastKind) hold=\(Self.time(hold)) work=\(Self.time(work)) read=\(Self.time(Diag.readMs)) vib=\(Diag.haptics) late=\(Diag.late) delay=\(Self.time(Diag.delayMs)) touches=\(Diag.touches) edits=\(Diag.edits) suggest=\(Self.time(Diag.suggestMs)) lang=\(driver.language)")
+            KBLog.add("key=\(Diag.lastKind) hold=\(Self.time(hold)) work=\(Self.time(work)) read=\(Self.time(Diag.readMs)) vib=\(Diag.haptics) late=\(Diag.late) delay=\(Self.time(Diag.delayMs)) touches=\(Diag.touches) edits=\(Diag.edits) suggest=\(Self.time(Diag.suggestMs)) lang=\(driver.language)\(Diag.lastTouch.isEmpty ? "" : " touch: " + Diag.lastTouch)")
+            Diag.lastTouch = ""
             Diag.haptics = 0; Diag.touches = 0; Diag.edits = 0; Diag.late = 0; Diag.suggestMs = 0; Diag.delayMs = 0
         }
     }
@@ -957,7 +955,16 @@ final class KeyboardViewController: UIInputViewController, KeyboardViewDelegate 
 // MARK: emoji keyboard
 
 extension KeyboardViewController: EmojiKeyboardDelegate {
-    private var keyboardHeight: CGFloat { KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact) }
+    /// The keys' sizes go by the keyboard's width (the Duo's bigger ones only when it's that wide), the height with them.
+    private var keyboardHeight: CGFloat {
+        KeyboardView.keyboardHeight(compactHeight: traitCollection.verticalSizeClass == .compact,
+                                    width: view.bounds.width > 0 ? view.bounds.width : nil)
+    }
+    private func syncHeight() {
+        let browsingEmoji = emojiView.map { !$0.isHidden && !$0.searching } ?? false
+        let h = keyboardHeight + (browsingEmoji ? EmojiKeyboardView.extraHeight : 0)
+        if let c = heightConstraint, abs(c.constant - h) > 0.5 { c.constant = h }
+    }
 
     func showEmoji() {
         clearWord()

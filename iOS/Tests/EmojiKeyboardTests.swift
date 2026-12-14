@@ -130,6 +130,28 @@ final class EmojiKeyboardTests: XCTestCase {
         EmojiKeyboardView.fill = 0.84
     }
 
+    /// Wider than the iPhones it was measured on (iPhone Duo: 466 pt folded, 626 pt open): the grid keeps the
+    /// 440 pt sizes and shows more columns. It used to stretch the 402→440 trend, so at 626 pt the columns were
+    /// narrower than an emoji (cut in half) and the section titles moved up into the search field (Tony).
+    func testWideScreensKeepTheGrid() {
+        defer { KeyboardView.portraitWidthForTests = nil }
+        for w in [466, 626, 744] as [CGFloat] {
+            KeyboardView.portraitWidthForTests = w   // that device's key sizes (the Duo's from 600 pt) and heights
+            let (vc, _) = make(width: w)
+            vc.keyboard(sender, didTap: .emoji)
+            render(vc, "browse_\(Int(w))")
+            let ev = emoji(vc)!
+            let grid = ev.subviews.compactMap { $0 as? UICollectionView }.first!
+            let field = ev.subviews.first { !($0 is UICollectionView) && !($0 is UIButton) && $0.layer.cornerRadius > 0 }!
+            XCTAssertGreaterThanOrEqual(grid.frame.minY, field.frame.maxY, "titles below the search field at \(w)")
+            let a = grid.layoutAttributesForItem(at: IndexPath(item: 0, section: 1))!
+            let b = grid.layoutAttributesForItem(at: IndexPath(item: 5, section: 1))!   // next column
+            XCTAssertGreaterThanOrEqual(b.frame.minX - a.frame.minX, EmojiKeyboardView.glyph + 8, "column pitch at \(w)")
+            vc.emojiKeyboardClose(ev)
+            render(vc, "letters_\(Int(w))")
+        }
+    }
+
     func testRenderWidths() {
         for w in [375, 393, 402, 430, 440] as [CGFloat] {
             let (vc, _) = make(width: w)

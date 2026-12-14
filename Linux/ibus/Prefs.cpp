@@ -20,8 +20,27 @@ std::string dataDir() { return env("XDG_DATA_HOME", env("HOME", "/tmp") + "/.loc
 std::string settingsPath() { return configDir() + "/settings.json"; }
 static void mkdirp(const std::string& p) { std::string cur; for (size_t i = 1; i <= p.size(); i++) if (i == p.size() || p[i] == '/') { cur = p.substr(0, i); mkdir(cur.c_str(), 0700); } }
 static std::string jstr(const std::string& s) { std::string o = "\""; for (unsigned char c : s) { if (c == '"' || c == '\\') { o += '\\'; o += c; } else if (c < 0x20) { char b[8]; snprintf(b, 8, "\\u%04x", c); o += b; } else o += c; } return o + "\""; }
+static void utf8Append(std::string& o, unsigned long c) {
+    if (c < 0x80) o += (char)c; else if (c < 0x800) { o += (char)(0xC0 | (c >> 6)); o += (char)(0x80 | (c & 0x3F)); }
+    else if (c < 0x10000) { o += (char)(0xE0 | (c >> 12)); o += (char)(0x80 | ((c >> 6) & 0x3F)); o += (char)(0x80 | (c & 0x3F)); }
+    else { o += (char)(0xF0 | (c >> 18)); o += (char)(0x80 | ((c >> 12) & 0x3F)); o += (char)(0x80 | ((c >> 6) & 0x3F)); o += (char)(0x80 | (c & 0x3F)); }
+}
 static std::string unjstr(const std::string& t) {   // t includes the quotes
-    std::string o; for (size_t i = 1; i + 1 < t.size(); i++) { char c = t[i]; if (c == '\\' && i + 2 < t.size()) { char d = t[++i]; if (d == 'n') o += '\n'; else if (d == 't') o += '\t'; else if (d == 'u' && i + 4 < t.size()) { o += (char)strtol(t.substr(i + 1, 4).c_str(), nullptr, 16); i += 4; } else o += d; } else o += c; } return o;
+    std::string o;
+    for (size_t i = 1; i + 1 < t.size(); i++) {
+        char c = t[i]; if (c != '\\' || i + 2 >= t.size()) { o += c; continue; }
+        char d = t[++i];
+        if (d == 'n') o += '\n'; else if (d == 't') o += '\t';
+        else if (d == 'u' && i + 4 < t.size()) {   // \uXXXX as any JSON writer may put it (Python escapes non-ASCII): UTF-8, surrogate pairs joined
+            unsigned long u = strtoul(t.substr(i + 1, 4).c_str(), nullptr, 16); i += 4;
+            if (u >= 0xD800 && u < 0xDC00 && i + 6 < t.size() && t[i + 1] == '\\' && t[i + 2] == 'u') {
+                unsigned long lo = strtoul(t.substr(i + 3, 4).c_str(), nullptr, 16);
+                if (lo >= 0xDC00 && lo < 0xE000) { u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00); i += 6; }
+            }
+            utf8Append(o, u);
+        } else o += d;
+    }
+    return o;
 }
 static void loadInto(std::map<std::string, std::string>& _v, const std::string& path);
 static void load() { _loaded = true; loadInto(_v, settingsPath()); loadInto(_st, statsPath()); }

@@ -51,6 +51,12 @@ vikey_tool(drvlazy  ${AS}/driver/drvlazy.cpp  ${AS}/driver vikey_engine)
 vikey_tool(bench    ${AS}/driver/bench.cpp    ${AS}/driver vikey_engine)
 vikey_tool(touchsim ${AS}/touch/touchsim.cpp  ${AS}/touch  vikey_engine)
 
+# Frequently Used emoji (D68): the picker's ranking against Apple's own lists (check.ps1 runs it)
+add_executable(emoji_usage_test Tests/emoji_usage_test.cpp)
+if(MSVC)
+  target_compile_options(emoji_usage_test PRIVATE /utf-8 /EHsc)
+endif()
+
 # Windows app (added in Phase 2)
 if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/App/CMakeLists.txt)
   add_subdirectory(App)

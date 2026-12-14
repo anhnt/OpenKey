@@ -2,6 +2,7 @@
 #include "Site.h"
 #include "KeyMap.h"
 #include "Prefs.h"
+#include "ExcludedApps.h"
 #include "Engine.h"
 #include <psapi.h>
 #include <mmsystem.h>
@@ -12,6 +13,8 @@
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include <thread>
+#include <map>
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "winmm.lib")
 
@@ -59,10 +62,55 @@ static DWORD _keyVk = 0, _keyExtended = 0;   // the key as Windows sent it: re-s
 static bool _hasJustUsedHotKey = false;
 static std::function<void(int)> _observer;
 static std::wstring _frontApp = L"UnknownApp";   // exe name of the app in front
+static std::wstring _frontAppPath;                // and its full path (the tray menu shows its name)
 static std::wstring _siteHost;                    // host of the browser tab in front (Phase 3)
 static bool _otherInputLanguage = false;          // Japanese/Chinese IME layout active
 static int _languageTemp = 0;
 static std::vector<Byte> savedSmartSwitchKeyData;
+static DWORD _emojiVk = 0;   // the emoji hotkey's key while it is down: key-downs before its key-up are auto-repeat (held: opens or closes once)
+
+// ---- Excluded apps (App/Model/ExcludedApps.swift) -----------------------------------------------------
+// "ExcludedApps" (edited in the main window, remote-control apps listed by default): while one of them is in front Vikey
+// passes every key through untouched, so no Vietnamese typing and no auto switch (typing there goes to another machine).
+// The language hotkey still works.
+static std::vector<std::wstring> _excludedApps;   // lowercase exe names
+static bool _frontExcluded = false;
+static std::wstring lowerCase(std::wstring s) { std::transform(s.begin(), s.end(), s.begin(), ::towlower); return s; }
+static void UpdateFrontExcluded() {
+    std::wstring f = lowerCase(_frontApp);
+    _frontExcluded = std::find(_excludedApps.begin(), _excludedApps.end(), f) != _excludedApps.end();
+}
+/// The keys go to an excluded app: not when one of Vikey's own windows is in front (the Guide's practice fields), which
+/// keeps the app before it as the context.
+bool excludedAppInFront() {
+    if (!_frontExcluded) return false;
+    DWORD pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    return pid != GetCurrentProcessId();
+}
+
+// ---- Auto switch per app ----------------------------------------------------------------------------
+// "AutoSwitchByTyping" is the default for every app. "AutoSwitchPerApp" (set from the tray menu; "exe:0|exe:1", ':' and
+// '|' are in no file name) overrides it for one app. A choice equal to the default is not stored.
+static std::map<std::wstring, int> _autoPerApp;   // lowercase exe name -> 0/1
+static void LoadAutoSwitchPerApp() {
+    _autoPerApp.clear();
+    std::wstring s = prefs::getString(L"AutoSwitchPerApp", L"") + L"|";
+    size_t a = 0;
+    for (size_t b; (b = s.find(L'|', a)) != std::wstring::npos; a = b + 1) {
+        std::wstring item = s.substr(a, b - a); size_t c = item.rfind(L':');
+        if (c != std::wstring::npos && c > 0) _autoPerApp[lowerCase(item.substr(0, c))] = item.substr(c + 1) == L"0" ? 0 : 1;
+    }
+}
+static void SaveAutoSwitchPerApp() {
+    std::wstring s;
+    for (auto& kv : _autoPerApp) { if (!s.empty()) s += L"|"; s += kv.first + (kv.second ? L":1" : L":0"); }
+    if (s.empty()) prefs::remove(L"AutoSwitchPerApp"); else prefs::setString(L"AutoSwitchPerApp", s);
+}
+static int AutoSwitchGlobal() { return prefs::getInt(L"AutoSwitchByTyping", 1) ? 1 : 0; }
+static int AutoSwitchForApp(const std::wstring& app) {
+    auto it = _autoPerApp.find(lowerCase(app));
+    return it != _autoPerApp.end() ? it->second : AutoSwitchGlobal();
+}
 
 // ---- Auto switch by typing (same state machine as VikeyCore.mm) --------------------------
 static Uint32 _enKeys[MAX_BUFF];
@@ -91,7 +139,7 @@ static void StartEnglishWord(bool valid) { _enCount = 0; _enValid = valid; _enAf
 static void ResetEnglishWord(bool valid) { _enAfterDouble = false; _undoneCount = 0; StartEnglishWord(valid); _enPrevN = 0; _enNavOffset = 0; vAutoSwitchForget(); }   // also the D51 round trip: after a click or a switch → must not bring the old word back
 
 // ---- Typing log ------------------------------------------------------------------------
-int vTypingLogKeys = 1, vTypingLogEnabled = 0;
+int vTypingLogKeys = 0, vTypingLogEnabled = 0;   // keys of each word: opt-in, off by default (#15); the log itself is a debug feature, off
 static std::string _tlPending;
 static std::mutex _tlMutex;
 static wchar_t _tlWord[64]; static int _tlWordLen = 0; static int _tlWordLang = 1; static bool _tlWordTruncated = false;
@@ -202,26 +250,59 @@ static void TLContext(int to) { TLEndWord("context"); TLCount("context"); TLWrit
 // ---- Front app / smart switch -----------------------------------------------------------
 std::wstring frontAppName() { return _frontApp; }
 
+/// The taskbar and its notification area: clicking Vikey's tray icon brings them to the front, but the app being typed in
+/// is still the one before (the Mac's menu bar never becomes the front app).
+static bool isTaskbar(HWND w) {
+    wchar_t cls[64] = {0}; GetClassNameW(w, cls, 64);
+    return !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd") || !wcscmp(cls, L"NotifyIconOverflowWindow") ||
+           !wcscmp(cls, L"TopLevelWindowForOverflowXamlIsland");
+}
+/// Our own windows and the taskbar: the app being typed in (and its website) stays the context.
+static bool keepsContext(HWND w) {
+    DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+    return pid == GetCurrentProcessId() || (w && isTaskbar(w));
+}
+// The tray menu's name for an app: read from its exe's version info on a worker when the app comes to the front (the
+// exe can be on a slow network share, and this thread runs the hooks). Until it's read, the menu shows the exe name.
+static std::mutex _namesMutex;
+static std::map<std::wstring, std::wstring> _names;   // exe path -> name; "" while it's being read
+static void readDisplayName(const std::wstring& path) {
+    if (path.empty()) return;
+    { std::lock_guard<std::mutex> g(_namesMutex); if (_names.count(path)) return; _names[path] = L""; }
+    std::thread([path] { std::wstring n = excluded::displayName(path); std::lock_guard<std::mutex> g(_namesMutex); _names[path] = n; }).detach();
+}
 static void queryFrontMostApp() {
     HWND w = GetForegroundWindow(); DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
-    if (pid == GetCurrentProcessId()) return;   // our own windows: keep the app being typed in
+    if (keepsContext(w)) return;
     HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     wchar_t path[MAX_PATH] = {0}; DWORD n = MAX_PATH;
-    std::wstring name = L"UnknownApp";
-    if (p) { if (QueryFullProcessImageNameW(p, 0, path, &n)) { std::wstring s(path); size_t i = s.find_last_of(L'\\'); name = i == std::wstring::npos ? s : s.substr(i + 1); } CloseHandle(p); }
-    _frontApp = name;
+    std::wstring name = L"UnknownApp", full;
+    if (p) { if (QueryFullProcessImageNameW(p, 0, path, &n)) { full = path; size_t i = full.find_last_of(L'\\'); name = i == std::wstring::npos ? full : full.substr(i + 1); } CloseHandle(p); }
+    _frontApp = name; _frontAppPath = full;
+    readDisplayName(full);
 }
 
 static std::string SmartSwitchContextKey() {
     std::wstring k = _frontApp; if (!_siteHost.empty()) k += L"|" + _siteHost;
     return utf8(k);
 }
-static void saveSmartSwitchKeyData() {
+// Saved right after the current key is handled, not inside the keyboard hook: the whole per-app and per-site table is
+// written to the registry, and an auto switch mid-typing would otherwise pay for it on the key (Mac: c334724).
+static UINT_PTR _saveTimer = 0;
+static void saveSmartSwitchKeyDataNow() {
+    if (_saveTimer) { KillTimer(nullptr, _saveTimer); _saveTimer = 0; }
     getSmartSwitchKeySaveData(savedSmartSwitchKeyData);
     prefs::setBinary(L"smartSwitchKey", savedSmartSwitchKeyData.data(), (DWORD)savedSmartSwitchKeyData.size());
 }
+static void saveSmartSwitchKeyData() {
+    if (_saveTimer) return;
+    // a thread timer: its WM_TIMER is dispatched by the message loop once the hook has returned
+    _saveTimer = SetTimer(nullptr, 0, 0, [](HWND, UINT, UINT_PTR, DWORD) { saveSmartSwitchKeyDataNow(); });
+    if (!_saveTimer) saveSmartSwitchKeyDataNow();
+}
 static void VKLanguageChanged(bool rememberForContext) {
-    if (rememberForContext && vUseSmartSwitchKey) { setAppInputMethodStatus(SmartSwitchContextKey(), vLanguage); saveSmartSwitchKeyData(); }
+    // no language memory inside an excluded app (it would apply after un-excluding)
+    if (rememberForContext && vUseSmartSwitchKey && !_frontExcluded) { setAppInputMethodStatus(SmartSwitchContextKey(), vLanguage); saveSmartSwitchKeyData(); }
     prefs::setInt(L"InputMethod", vLanguage);
     if (_observer) _observer(vLanguage);
 }
@@ -232,20 +313,37 @@ static void ApplySmartSwitch() {
         else saveSmartSwitchKeyData();
     }
 }
+static bool AutoSwitchPaused();
 void onForegroundChanged() {
+    // the tray icon brings the taskbar to the front: no context change (the tray menu's switch is for the site in front)
+    if (keepsContext(GetForegroundWindow())) return;
     queryFrontMostApp();
     _siteHost.clear();
     ResetEnglishWord(true); _autoFixUndo.active = false;
     TLEndWord("app"); _tlApp = _frontApp;
-    if (vUseSmartSwitchKey) ApplySmartSwitch();
+    // is it excluded now, and which auto switch setting applies (it can differ per app)
+    UpdateFrontExcluded();
+    // an excluded app came to the front with the picker open: the picker closes, so its keys go to the app
+    if (_frontExcluded && vEmojiOpen && vEmojiWindow) { vEmojiOpen = false; PostMessageW(vEmojiWindow, WM_APP + 11, 0, 0); }
+    if (!AutoSwitchPaused()) vAutoSwitchByTyping = AutoSwitchForApp(_frontApp);
+    if (vUseSmartSwitchKey && !_frontExcluded) ApplySmartSwitch();   // no language memory inside an excluded app
     startNewSession();
 }
 void onSiteChanged(const std::wstring& host) {
-    if (host == _siteHost) return;
+    if (host == _siteHost || keepsContext(GetForegroundWindow())) return;   // the taskbar has no site: keep the browser's
     _siteHost = host;
     ResetEnglishWord(true); _autoFixUndo.active = false;
-    if (vUseSmartSwitchKey) ApplySmartSwitch();
+    if (vUseSmartSwitchKey && !_frontExcluded) ApplySmartSwitch();
     startNewSession();
+}
+
+// ---- The tray menu: auto switch for the app in front ----------------------------------------------------
+bool frontAppExcluded() { return _frontExcluded; }
+bool autoSwitchForFrontApp() { return AutoSwitchForApp(_frontApp) != 0; }
+std::wstring frontAppDisplayName() {
+    std::lock_guard<std::mutex> g(_namesMutex);
+    auto it = _names.find(_frontAppPath);
+    return it == _names.end() || it->second.empty() ? _frontApp : it->second;
 }
 
 // ---- Other input language (Japanese, Chinese...) ------------------------------------------
@@ -266,9 +364,18 @@ static void PauseAutoSwitchAfterManual() {
 static void checkPauseExpired() {
     if (_autoPauseUntil && !AutoSwitchPaused()) {
         _autoPauseUntil = 0;
-        vAutoSwitchByTyping = prefs::getInt(L"AutoSwitchByTyping", 1);
-        StartEnglishWord(false);
+        vAutoSwitchByTyping = AutoSwitchForApp(_frontApp);
+        StartEnglishWord(false);   // the word being typed now wasn't followed from its start
     }
+}
+/// Remembers the choice for the app in front (the tray menu).
+void setAutoSwitchForFrontApp(bool on) {
+    std::wstring app = lowerCase(_frontApp);
+    if (app.empty() || app == L"unknownapp") return;
+    if ((on ? 1 : 0) == AutoSwitchGlobal()) _autoPerApp.erase(app); else _autoPerApp[app] = on ? 1 : 0;
+    SaveAutoSwitchPerApp();
+    if (!AutoSwitchPaused()) vAutoSwitchByTyping = AutoSwitchForApp(_frontApp);
+    StartEnglishWord(false);   // the word being typed now wasn't followed from its start
 }
 
 void reloadSettings() {
@@ -276,10 +383,14 @@ void reloadSettings() {
     vCheckSpelling = prefs::getInt(L"Spelling", 1); vSetCheckSpelling();
     vRestoreIfWrongSpelling = prefs::getInt(L"RestoreIfInvalidWord", 1);
     vUseModernOrthography = prefs::getInt(L"ModernOrthography", 1);
+    vTeencode = prefs::getInt(L"Teencode", 1);       // D53: zui zẻ, zậy, gòy, thík
     vTelexStyle = prefs::getInt(L"TelexStyle", 0);   // D56: Telex / Simple Telex 1 / 2
     vUseSmartSwitchKey = prefs::getInt(L"UseSmartSwitchKey", 1);
-    vAutoSwitchByTyping = AutoSwitchPaused() ? 0 : prefs::getInt(L"AutoSwitchByTyping", 1);
-    vTypingLogKeys = prefs::getInt(L"TypingLogKeys", 1);
+    LoadAutoSwitchPerApp();
+    vAutoSwitchByTyping = AutoSwitchPaused() ? 0 : AutoSwitchForApp(_frontApp);
+    _excludedApps = excluded::exeNames();
+    UpdateFrontExcluded();
+    vTypingLogKeys = prefs::getInt(L"TypingLogKeys", 0);
     vTypingLogEnabled = prefs::getInt(L"TypingLogEnabled", 0);
     int hotkey = prefs::getInt(L"SwitchKeyStatus", 0);
     vSwitchKeyStatus = hotkey ? hotkey : 0x7A000206;   // default Alt+Z (same bits as ⌥Z on macOS)
@@ -364,7 +475,7 @@ void setLanguageByUser(int lang) {
     vLanguage = lang; TLManual("menu", vLanguage); VKLanguageChanged(true); startNewSession();
 }
 void setLanguageQuiet(int lang) {
-    _autoFixUndo.active = false; ResetEnglishWord(true); _autoPauseUntil = 0; vAutoSwitchByTyping = prefs::getInt(L"AutoSwitchByTyping", 1);
+    _autoFixUndo.active = false; ResetEnglishWord(true); _autoPauseUntil = 0; vAutoSwitchByTyping = AutoSwitchForApp(_frontApp);
     vLanguage = lang ? 1 : 0; VKLanguageChanged(false); startNewSession();
 }
 int language() { return vLanguage; }
@@ -550,18 +661,22 @@ static LRESULT CALLBACK keyboardHook(int nCode, WPARAM wParam, LPARAM lParam) {
         }
         return CallNextHookEx(_kbHook, nCode, wParam, lParam);
     }
-    if (!down) { if (k->vkCode == _hotkeyVk) _hotkeyVk = 0; return CallNextHookEx(_kbHook, nCode, wParam, lParam); }
+    if (!down) { if (k->vkCode == _hotkeyVk) _hotkeyVk = 0; if (k->vkCode == _emojiVk) _emojiVk = 0; return CallNextHookEx(_kbHook, nCode, wParam, lParam); }
 
     _keycode = engineKey(k->vkCode);
     _keyVk = k->vkCode; _keyExtended = (k->flags & LLKHF_EXTENDED) ? KEYEVENTF_EXTENDEDKEY : 0;
     // emoji picker hotkey (opens and closes it): a key with exactly these modifiers
-    if (vEmojiHotkey && GET_SWITCH_KEY(vEmojiHotkey) == _keycode &&
+    // (not in an excluded app: there the key belongs to that app)
+    if (vEmojiHotkey && !excludedAppInFront() && GET_SWITCH_KEY(vEmojiHotkey) == _keycode &&
         HAS_CONTROL(vEmojiHotkey) == GET_BOOL(_flag & F_CONTROL) && HAS_OPTION(vEmojiHotkey) == GET_BOOL(_flag & F_ALT) &&
         HAS_COMMAND(vEmojiHotkey) == GET_BOOL(_flag & F_WIN) && HAS_SHIFT(vEmojiHotkey) == GET_BOOL(_flag & F_SHIFT)) {
         cancelModifierHotkey();   // Ctrl+Shift+E: releasing Ctrl+Shift afterwards isn't the Ctrl+Shift hotkey
+        bool repeat = k->vkCode == _emojiVk; _emojiVk = k->vkCode;
+        if (repeat) return 1;     // held: open or close once per press, swallow the auto-repeat
         if (_emojiHandler) _emojiHandler();
         return 1;
     }
+    if (k->vkCode != _emojiVk) _emojiVk = 0;
     // while open, the picker reads the keys it uses for its search (it does its own Telex reading); the app in front keeps
     // its cursor. Characters sent by other tools (VK_PACKET) go to it as characters.
     if (vEmojiOpen && vEmojiWindow) {
@@ -590,6 +705,9 @@ static LRESULT CALLBACK keyboardHook(int nCode, WPARAM wParam, LPARAM lParam) {
         }
     }
     _hasJustUsedHotKey = _lastFlag != 0;
+
+    // an excluded app (remote desktop...) is in front: every key goes through as typed
+    if (excludedAppInFront()) return CallNextHookEx(_kbHook, nCode, wParam, lParam);
 
     // Backspace right after an automatic correction (D61): the first takes only the break key and keeps the
     // correction ("được " ⌫ "," -> "được,"); a second one right after undoes it. Any other key ends that chance
@@ -628,7 +746,8 @@ static LRESULT CALLBACK mouseHook(int nCode, WPARAM wParam, LPARAM lParam) {
             if (!PtInRect(&r, p)) PostMessageW(vEmojiWindow, WM_APP + 11, 0, 0);
         }
         cancelModifierHotkey();   // Ctrl+Shift-click: the modifiers were for the click, so releasing them isn't the Ctrl+Shift hotkey
-        _hotkeyVk = 0;   // a missed key-up (focus change, lock screen) must not swallow the next Alt+Z
+        _hotkeyVk = 0; _emojiVk = 0;   // a missed key-up (focus change, lock screen) must not swallow the next Alt+Z
+        if (excludedAppInFront()) return CallNextHookEx(_mouseHook, nCode, wParam, lParam);   // an excluded app: Vikey stays out
         _autoFixUndo.active = false; TLNoteClick();
         if (vLanguage == 0) ResetEnglishWord(true);
         else vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
@@ -636,7 +755,7 @@ static LRESULT CALLBACK mouseHook(int nCode, WPARAM wParam, LPARAM lParam) {
     return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
 }
 
-static VOID CALLBACK foregroundHook(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { _hotkeyVk = 0; updateOtherInputLanguage(); onForegroundChanged(); }
+static VOID CALLBACK foregroundHook(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { _hotkeyVk = 0; _emojiVk = 0; updateOtherInputLanguage(); onForegroundChanged(); }
 
 bool start() {
     if (_kbHook) return true;
@@ -645,6 +764,7 @@ bool start() {
     std::vector<BYTE> data = prefs::getBinary(L"smartSwitchKey");
     initSmartSwitchKey(data.data(), (int)data.size());
     queryFrontMostApp(); _tlApp = _frontApp;
+    UpdateFrontExcluded(); vAutoSwitchByTyping = AutoSwitchForApp(_frontApp);   // so the excluded-app check is right from the first key
     HINSTANCE inst = GetModuleHandleW(nullptr);
     _kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, keyboardHook, inst, 0);
     _mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseHook, inst, 0);
@@ -655,6 +775,7 @@ bool start() {
 }
 void stop() {
     flushTypingLog();
+    if (_saveTimer) saveSmartSwitchKeyDataNow();
     if (_kbHook) UnhookWindowsHookEx(_kbHook); if (_mouseHook) UnhookWindowsHookEx(_mouseHook); if (_fgHook) UnhookWinEvent(_fgHook); if (_focusHook) UnhookWinEvent(_focusHook);
     _kbHook = nullptr; _mouseHook = nullptr; _fgHook = nullptr;
 }

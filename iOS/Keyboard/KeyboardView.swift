@@ -9,6 +9,24 @@ enum Diag {
     static var suggestMs = 0.0, delayMs = 0.0   // delay: finger down → the keyboard sees the touch
     static var readMs = 0.0
     static var lastKind = "letter"
+    /// The last touch on a key that isn't a letter or symbol: where, the key under it and what it typed (Tony on the
+    /// Duo: a tap on delete typed n). Kinds only, and no place for letters and symbols: that would give away the text.
+    static var lastTouch = ""
+    static func noteTouch(_ p: CGPoint, under: KeyKind?, typed: KeyKind?) {
+        let u = name(under), t = name(typed)
+        lastTouch = u == "letter" || u == "symbol" ? (t == u ? "" : "under=\(u) typed=\(t)")
+            : "at=\(Int(p.x)),\(Int(p.y)) under=\(u) typed=\(t)"
+    }
+    static func name(_ k: KeyKind?) -> String {
+        guard let k else { return "none" }
+        switch k {
+        case .char(let c): return c.count == 1 && c.first!.isLetter ? "letter" : "symbol"
+        case .backspace: return "delete"
+        case .returnKey: return "return"
+        case .layer: return "layer"
+        default: return "\(k)"   // space, shift, globe, language, emoji
+        }
+    }
 }
 
 /// What a key does.
@@ -97,6 +115,7 @@ final class KeyboardView: UIView {
     private var keys: [(def: KeyDef, view: KeyCap)] = []
     private var touch: UITouch?                 // the touch that owns the current key
     private var touchKey: KeyCap?
+    private var touchUnder: KeyKind?            // diagnostics: the key under the finger when it came down
     private var touchStart: CGPoint = .zero
     private var slideFromLayer = false         // 123 pressed and slid onto a symbol: back to letters after
     private let popup = KeyPopup()
@@ -140,23 +159,41 @@ final class KeyboardView: UIView {
     static var searchTop: CGFloat?
     /// Pro Max-size iPhones (430-440 pt wide) have taller keys: 45 pt on a 56 pt pitch, measured on the iOS 26.5
     /// system keyboard (iPhone 17 Pro Max); 43 on 54 below that (iPhone 17 Pro, 402 pt).
-    static var portraitWidth: CGFloat { min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) }
+    static var portraitWidthForTests: CGFloat?   // another device's screen (the Duo's), for layout tests
+    static var portraitWidth: CGFloat { portraitWidthForTests ?? min(UIScreen.main.bounds.width, UIScreen.main.bounds.height) }
     static var tallKeys: Bool { portraitWidth >= 428 }
-    static func metrics(compactHeight: Bool) -> (top: CGFloat, keyH: CGFloat, pitch: CGFloat, bottom: CGFloat) {
-        let keyH: CGFloat = tallKeys ? 45 : 43, pitch: CGFloat = tallKeys ? 56 : 54
+    /// Wide: the iPhone Duo open (and iPads): the system keyboard there has sizes of its own, measured side by side with
+    /// ours on Tony's Duo (iOS 27, 2026-12-11): keys 49.4 pt on a 63.9 pt pitch, 8.9 pt gaps, a 10.6 pt side margin,
+    /// bigger labels. The iPhone ones stretched to that width looked "weird" (Tony).
+    /// The sizes go by the keyboard's own width (nil: the screen's), and only when it isn't a phone on its side. The
+    /// screen misleads on the Duo: open, the keyboard was told the folded screen's width (Tony's screenshot, 2026-12-14:
+    /// Pro Max keys stretched across it), and beside another app the keyboard is half the screen (the Duo's sizes left
+    /// the space bar no room at all, a Duo user, 2026-12-14).
+    static func wide(_ width: CGFloat?, compactHeight: Bool = false) -> Bool { !compactHeight && (width ?? portraitWidth) >= 600 }
+    static func tall(_ width: CGFloat?, compactHeight: Bool = false) -> Bool { !compactHeight && (width ?? portraitWidth) >= 428 }
+    static func side(_ width: CGFloat?, compactHeight: Bool = false) -> CGFloat { wide(width, compactHeight: compactHeight) ? 10.6 : 6.67 }
+    static func gap(_ width: CGFloat?, compactHeight: Bool = false) -> CGFloat { wide(width, compactHeight: compactHeight) ? 8.9 : 6 }
+    static func metrics(compactHeight: Bool, width: CGFloat? = nil) -> (top: CGFloat, keyH: CGFloat, pitch: CGFloat, bottom: CGFloat) {
+        let wideKeys = wide(width, compactHeight: compactHeight), tallKeys = tall(width, compactHeight: compactHeight)
+        let keyH: CGFloat = wideKeys ? 49.4 : tallKeys ? 45 : 43, pitch: CGFloat = wideKeys ? 63.9 : tallKeys ? 56 : 54
         if let t = searchTop { return compactHeight ? (top: t, keyH: 34, pitch: 40, bottom: 4) : (top: t, keyH: keyH, pitch: pitch, bottom: 3) }
         let extra = diagH(compactHeight: compactHeight) + (barOn ? barH : 0)
         if compactHeight { return (top: 8 + extra, keyH: 34, pitch: 40, bottom: 4) }
+        // Duo: the first row 3 pt higher under the strip than on a Pro Max, the last 3 pt above the edge
+        if wideKeys { return (top: 11 + extra - (barOn ? 6.67 : 3), keyH: keyH, pitch: pitch, bottom: 3) }
         // Pro Max: rows 51.33 below the keyboard's top edge, and 2.67 pt higher than with a 3 pt bottom (measured
         // side by side with the system keyboard in the same app, iOS 26.5)
         if tallKeys { return (top: 11 + extra - (barOn ? 3.67 : 0), keyH: keyH, pitch: pitch, bottom: 5.67) }
         return (top: 11 + extra - (barOn ? 3 : 0), keyH: keyH, pitch: pitch, bottom: 3)
     }
-    static func keyboardHeight(compactHeight: Bool) -> CGFloat {
-        let m = metrics(compactHeight: compactHeight)
+    static func keyboardHeight(compactHeight: Bool, width: CGFloat? = nil) -> CGFloat {
+        let m = metrics(compactHeight: compactHeight, width: width)
         return m.top + 3 * m.pitch + m.keyH + m.bottom
     }
     private var compactHeight: Bool { traitCollection.verticalSizeClass == .compact }
+    private var width: CGFloat? { bounds.width > 0 ? bounds.width : nil }
+    private var wide: Bool { Self.wide(width, compactHeight: compactHeight) }
+    private var fontsWide: Bool?   // the sizes the labels were set for
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -218,8 +255,8 @@ final class KeyboardView: UIView {
         addSubview(bar)
         bar.onPick = { [unowned self] i in self.delegate?.keyboard(self, pickSuggestion: i) }
         bar.onBrand = { [unowned self] in self.openVikeyApp() }
-        // A nudge's button opens the app where it acts: Apple's review sheet, or the feedback form.
-        bar.onNudge = { [unowned self] k in self.onNudge?(k, true); self.bar.hideNudge(); self.openVikeyApp(k == .review ? "review" : "feedback") }
+        // A nudge's button opens the app where it acts: the App Store's review page.
+        bar.onNudge = { [unowned self] k in self.onNudge?(k, true); self.bar.hideNudge(); self.openVikeyApp(k.rawValue) }
         bar.onNudgeClosed = { [unowned self] k in self.onNudge?(k, false) }
         addSubview(mark)
         addSubview(popup); popup.isHidden = true
@@ -234,12 +271,20 @@ final class KeyboardView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let m = Self.metrics(compactHeight: compactHeight)
         let W = bounds.width
+        var m = Self.metrics(compactHeight: compactHeight, width: width)
+        // less height than the rows need (iOS kept the folded Duo's height when it opened under the keyboard): the
+        // rows close up to fit, so the bottom one, with the space bar, is never cut off (a Duo user, 2026-12-14)
+        let rowsH = 3 * m.pitch + m.keyH
+        if bounds.height > 0, m.top + rowsH > bounds.height + 0.5 {
+            let f = max(0.5, (bounds.height - m.top - m.bottom) / rowsH)
+            m.pitch *= f; m.keyH *= f
+        }
+        if fontsWide != wide { setFonts(); refreshLabels() }   // the Duo folded or opened: the labels' sizes too
         // measured on the iOS 26.5 system keyboard at 402 and 440 pt (Tony: same sizes as the system keyboard):
         // the side margin and the gaps don't scale, the letter keys take the rest; function keys grow with the width
         let s = W / 402                       // older proportions still used for the less-measured pieces
-        let side: CGFloat = 6.67, gap: CGFloat = 6
+        let wide = self.wide, side = Self.side(width, compactHeight: compactHeight), gap = Self.gap(width, compactHeight: compactHeight)
         let key = (W - 2 * side - 9 * gap) / 10
         func lerp(_ at402: CGFloat, _ at440: CGFloat) -> CGFloat { at402 + (W - 402) * (at440 - at402) / 38 }
         let rows = rowKinds()
@@ -268,7 +313,7 @@ final class KeyboardView: UIView {
                     for i in 0..<row.count { frames.append(rect(side + CGFloat(i) * (key + gap), key)) }
                 }
             case 2:
-                let fn = lerp(45.5, 50.17)   // shift and delete: 45.33/45.67 at 402, 50.0/50.33 at 440
+                let fn = wide ? 74.7 : lerp(45.5, 50.17)   // shift and delete: 45.33/45.67 at 402, 50.0/50.33 at 440
                 frames.append(rect(side, fn))
                 let inner = row.count - 2
                 if inner == 7 {
@@ -281,13 +326,23 @@ final class KeyboardView: UIView {
                 }
                 frames.append(rect(W - side - fn, fn))
             default:
-                let small = lerp(43.33, 48), ret = lerp(93, 102.33)   // 123, emoji; return
+                var small = wide ? 51.3 : lerp(43.33, 48), ret = wide ? 111.2 : lerp(93, 102.33)   // 123, emoji; return
+                var layerW = wide ? 81 : small   // the Duo's 123 is wider than its globe
+                func width(_ k: KeyKind) -> CGFloat { if case .layer = k { return layerW }; return small }
                 var x = side
-                let fixed = row.filter { if case .char = $0 { return false }; return $0 != .space && $0 != .returnKey }.count
+                // (the VI/EN key up in the strip's corner takes no room here)
+                let fixed = row.filter { if case .char = $0 { return false }; return $0 != .space && $0 != .returnKey && !($0 == .language && langTop) }
                 let charKeys = row.filter { if case .char = $0 { return true }; return false }.count
                 let hasSpace = row.contains(.space)
+                if hasSpace {   // a narrow keyboard: the keys beside the space bar give up room before it goes below 39 pt
+                    let gaps = CGFloat(fixed.count + charKeys + 1) * gap   // (39: the narrowest an iPhone has, SE email)
+                    let others = fixed.reduce(CGFloat(0)) { $0 + width($1) } + CGFloat(charKeys) * small + ret
+                    let f = (W - 2 * side - gaps - 39) / others
+                    if f < 1 { small *= max(f, 0.3); layerW *= max(f, 0.3); ret *= max(f, 0.3) }
+                }
                 // without a space bar (URL fields) the extra keys share the room; with one they are small
-                let charW: CGFloat = hasSpace ? small : (W - 2 * side - ret - CGFloat(fixed) * (small + gap) - CGFloat(charKeys) * gap) / CGFloat(max(1, charKeys))
+                let fixedW = fixed.reduce(CGFloat(0)) { $0 + width($1) + gap }
+                let charW: CGFloat = hasSpace ? small : (W - 2 * side - ret - fixedW - CGFloat(charKeys) * gap) / CGFloat(max(1, charKeys))
                 for kind in row {
                     switch kind {
                     case .space:
@@ -303,7 +358,8 @@ final class KeyboardView: UIView {
                     case .char:
                         frames.append(rect(x, charW)); x += charW + gap
                     default:
-                        frames.append(rect(x, small)); x += small + gap
+                        let w = width(kind)
+                        frames.append(rect(x, w)); x += w + gap
                     }
                 }
             }
@@ -346,7 +402,7 @@ final class KeyboardView: UIView {
     // MARK: appearance
 
     private func title(for kind: KeyKind) -> (String?, UIImage?) {
-        let sym = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
+        let sym = UIImage.SymbolConfiguration(pointSize: wide ? 20 : 19, weight: .regular)   // Duo icons ~5% bigger
         switch kind {
         case .char(let c): return (shift != .off && layer_ == .letters && c.count == 1 ? c.uppercased() : c, nil)
         case .shift: return (nil, UIImage(systemName: shift == .locked ? "capslock.fill" : (shift == .on ? "shift.fill" : "shift"), withConfiguration: sym))
@@ -363,13 +419,16 @@ final class KeyboardView: UIView {
     }
 
     private func setFonts() {
+        // Duo: letters 27 (cap height 19 pt against our 16.4 at 23), "123" 18.5 (measured, wide)
+        let w = wide, label: CGFloat = w ? 18.5 : 16
+        fontsWide = w
         for (def, v) in keys {
             switch def.kind {
-            case .char(let c): v.label.font = .systemFont(ofSize: c.count > 1 ? 16 : layer_ == .numpad ? 26 : layer_ == .letters ? 23 : 22, weight: .regular)
-            case .space: v.label.font = .systemFont(ofSize: 15, weight: .regular); v.label.adjustsFontSizeToFitWidth = true; v.label.minimumScaleFactor = 0.6
-            case .language: v.label.font = .systemFont(ofSize: 16, weight: .semibold)
-            case .returnKey: v.label.font = .systemFont(ofSize: 16, weight: .medium)
-            default: v.label.font = .systemFont(ofSize: 16, weight: .regular)
+            case .char(let c): v.label.font = .systemFont(ofSize: c.count > 1 ? label : layer_ == .numpad ? (w ? 30 : 26) : layer_ == .letters ? (w ? 27 : 23) : (w ? 26 : 22), weight: .regular)
+            case .space: v.label.font = .systemFont(ofSize: w ? 17 : 15, weight: .regular); v.label.adjustsFontSizeToFitWidth = true; v.label.minimumScaleFactor = 0.6
+            case .language: v.label.font = .systemFont(ofSize: label, weight: .semibold)
+            case .returnKey: v.label.font = .systemFont(ofSize: label, weight: .medium)
+            default: v.label.font = .systemFont(ofSize: label, weight: .regular)
             }
         }
     }
@@ -534,7 +593,9 @@ final class KeyboardView: UIView {
             // a new touch while another is down: the earlier key is typed now (fast two-thumb typing). First, as it
             // may change the layer (a symbol after a slide off 123 goes back to ABC): the new touch is on those keys
             if let prev = touch, let pk = touchKey { finish(prev, on: pk) }
-            guard let (c, k) = key(at: p) else { continue }
+            let hit = key(at: p)
+            if Diag.on { touchUnder = cap(at: p).flatMap { kind(of: $0) }; Diag.noteTouch(p, under: touchUnder, typed: hit?.kind) }
+            guard let (c, k) = hit else { continue }
             touch = t; touchKey = c; touchStart = p; slideFromLayer = false
             press(c, late: CACurrentMediaTime() - t.timestamp > 0.05)
             switch k {
@@ -614,6 +675,7 @@ final class KeyboardView: UIView {
             case .backspace, .shift, .layer: break   // handled on touch-down
             default:
                 lastTapPoint = touchStart
+                if Diag.on { Diag.noteTouch(touchStart, under: touchUnder, typed: k) }   // a slide may have moved it
                 delegate?.keyboard(self, didTap: k)
                 if wasSlide, case .char = k { delegate?.keyboard(self, didTap: .layer(.letters)) }
             }
@@ -630,6 +692,7 @@ final class KeyboardView: UIView {
     }
 
     private func reset() {
+        Diag.lastTouch = ""   // a touch that typed nothing (shift): its note must not end up on a later edit's line
         holdTimer?.invalidate(); holdTimer = nil
         touch = nil; touchKey = nil; slideFromLayer = false
         popup.isHidden = true

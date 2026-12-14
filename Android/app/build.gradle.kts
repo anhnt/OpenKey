@@ -52,9 +52,21 @@ android {
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
-    sourceSets["main"].assets.srcDirs("src/main/assets", "../../App/Resources")   // Emoji.json shared with the Mac/iOS apps
-    androidResources { ignoreAssetsPattern = "!Assets.xcassets:!Sounds" }
+    // Emoji.json shared with the Mac/iOS apps; the suggestion models shared with the iOS keyboard (copied below)
+    sourceSets["main"].assets.srcDirs("src/main/assets", "../../App/Resources", layout.buildDirectory.dir("generated/models"))
+    // the models stay uncompressed in the APK: the keyboard maps them in place (reading one is a page, not the file)
+    androidResources { ignoreAssetsPattern = "!Assets.xcassets:!Sounds"; noCompress += listOf("bin", "tsv") }
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
+
+// The iOS keyboard's suggestion models (word counts and next-word networks, English and Vietnamese, and the next-word
+// table): one copy in the repo, under iOS/Keyboard, copied into the APK's assets at build time.
+val suggestModels = listOf("SuggestEN.bin", "SuggestNN.bin", "SuggestVI.bin", "SuggestVINN.bin", "NextWords.tsv")
+val copySuggestModels by tasks.registering(Sync::class) {
+    from("../../iOS/Keyboard") { include(suggestModels) }
+    into(layout.buildDirectory.dir("generated/models"))
+}
+tasks.named("preBuild") { dependsOn(copySuggestModels) }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
@@ -65,4 +77,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    testImplementation("junit:junit:4.13.2")
 }

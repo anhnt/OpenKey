@@ -23,6 +23,7 @@ understand the change and have tested it yourself, the same as code you typed by
 | Area | Add cases to | Run |
 |---|---|---|
 | Typing rules (Telex, auto switch, spelling) | `Tools/autoswitch/rules/rules.tsv`, and a decision in `DECISIONS.md` for a new rule | `Tools/autoswitch/check.sh` |
+| macOS text replacement | `Tools/macos/` | `bash Tools/macos/check.sh` |
 | iOS keyboard | `iOS/Tests/` | `cd iOS && xcodegen generate && xcodebuild test -project VikeyiOS.xcodeproj -scheme Vikey -destination 'platform=iOS Simulator,name=iPhone 17'` |
 | Android keyboard | `Android/Tests/` | see `Android/README.md` |
 | Linux | `Linux/Tests/` | `bash Linux/check.sh` |

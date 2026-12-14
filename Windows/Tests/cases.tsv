@@ -1,4 +1,6 @@
-# name	start	keys	expected   (keys: \b Backspace, \n Enter, {alt+z} switch hotkey, {caps} Caps Lock)
+# name	start	keys	expected   (keys: \b Backspace, \n Enter, {alt+z} switch hotkey, {caps} Caps Lock, {left} {right} arrows,
+#   {set:Name=Value} a setting for this case only; expected: \n is a new line). The second parity pass (DECISIONS.md D72)
+#   added the cases from os_vi_D48 on, most of them the Mac's live cases.
 telex_basic	vi	tieengs vieetj 	tiếng việt 
 telex_tone_anywhere	vi	truowfng truongwf truwownfg 	trường trường trường 
 hoa_modern	vi	hoaf 	hoà 
@@ -32,3 +34,48 @@ restore_then_home_moves	vi	testflight{home}a	atestflight
 capslock_comma_after_acronym	vi	NAS{caps},{caps}	NAS,
 capslock_period_en_D41	en	THOONG{caps}.{caps}	THÔNG.
 capslock_undo_at_space	vi	more{caps} {caps}\b\b	moẻ
+os_vi_D48	vi	la voiws os 	la với ó 
+backspace_after_switch_D49	vi	xin {alt+z}hello{alt+z}\bs	xin hells
+backspace_toned_letter_D50	vi	cos\bo 	co 
+arrows_keep_word_D51	vi	th{left}{right}if 	thì 
+arrows_keep_word_en_D51	en	meeting th{left}{right}if 	meeting thì 
+hyphen_after_space_D52	vi	wr -	ử -
+tone_onto_new_u_D52	vi	ab isw	ab iứ
+teencode_on_D53	vi	lamf zaayj 	làm zậy 
+teencode_off_D53	vi	{set:Teencode=0}lamf zaayj 	làm zaayj 
+teencode_zero_stays_D53	vi	zero 	zero 
+telex_bracket_is_o_D56	vi	t[ 	tơ 
+simple_telex1_brackets_D56	vi	{set:TelexStyle=1}hocj [ddi] ok 	học [đi] ok 
+simple_telex1_lone_w_D56	vi	{set:TelexStyle=1}tw 	tw 
+simple_telex2_lone_w_D56	vi	{set:TelexStyle=2}tw 	tư 
+backspace_over_dot_D57	vi	vieejt.\b nam 	việt nam 
+backspace_over_dot_restores_D57	vi	vieejt.\bnam 	vieetjnam 
+docs_english_D58	vi	docs 	docs 
+docs_in_sentence_D58	vi	xem docs nhes 	xem docs nhé 
+word_forms_en_D60	en	this get resets 	this get resets 
+word_forms_vi_D60	vi	resets 	resets 
+letters_stay_dessert	vi	dessert \b,	dessert,
+letters_stay_camel	vi	currentState \b.	currentState.
+undo_camel_D61	vi	currentState \b\b	curentState
+late_comma_merge_D61	vi	merge \b,	merge,
+undo_merge_D61	vi	merge \b\b	mẻge
+late_comma_sapa_D61	vi	Sapa \b,	Sapa,
+late_comma_duoc_D61	en	dduowcj \b,	được,
+enter_sends_screen_en_D62	en	ver\n	ver\n
+enter_after_space_en_D62	en	ver \n	vẻ \n
+enter_keeps_vi_word_en_D62	en	data team lamf\n	data team lamf\n
+enter_sends_screen_vi_D62	vi	push\n	púh\n
+enter_after_space_vi_D62	vi	push \n	push \n
+enter_no_restore_D62	vi	choeeuf\n	choêù\n
+enter_no_lookback_D62	vi	booj source vaay\n	bộ source vaay\n
+twice_vi_D69	vi	his his 	hí hí 
+twice_sentence_D69	vi	em his his nhes 	em hí hí nhé 
+twice_english_D69	vi	yes yes 	yes yes 
+excluded_app_keys_as_typed	vi	{set:ExcludedApps=vikey_livetest.exe}tieengs vieetj 	tieengs vieetj 
+excluded_app_no_auto_switch	en	{set:ExcludedApps=vikey_livetest.exe}truowfng 	truowfng 
+excluded_app_hotkey_works	vi	{set:ExcludedApps=vikey_livetest.exe}tieengs {alt+z}{set:ExcludedApps=}tieengs 	tieengs tieengs 
+excluded_list_without_app	vi	{set:ExcludedApps=mstsc.exe|anydesk.exe}tieengs 	tiếng 
+auto_switch_off_for_app	en	{set:AutoSwitchPerApp=vikey_livetest.exe:0}truowfng 	truowfng 
+auto_switch_on_for_app	en	{set:AutoSwitchByTyping=0}{set:AutoSwitchPerApp=vikey_livetest.exe:1}truowfng 	trường 
+auto_switch_off_everywhere	en	{set:AutoSwitchByTyping=0}truowfng 	truowfng 
+auto_switch_other_app_off	en	{set:AutoSwitchPerApp=notepad.exe:0}truowfng 	trường 

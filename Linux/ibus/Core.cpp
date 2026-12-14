@@ -1,5 +1,6 @@
 #include "Core.h"
 #include "Prefs.h"
+#include "AppList.h"
 #include <vector>
 #include <algorithm>
 #include <cstdio>
@@ -21,6 +22,7 @@ static vKeyHookState* pData = nullptr;
 static unsigned _flag = 0, _lastFlag = 0;
 static bool _modifierChordUsed = false;   // the modifiers held went with a click or another key: no modifier-only hotkey until all are released
 static bool _hotkeyHeld = false;   // the switch hotkey's key is down (with or without its modifiers): IBus has no repeat flag, so presses before its release are auto-repeat; a click or focus_out clears it (a missed release)
+static bool _emojiHeld = false;    // the same for the emoji picker's hotkey: held, it opens the picker once (the Mac swallows the auto-repeat)
 static Uint16 _keycode = 0;
 static std::function<void(int)> _observer;
 static std::string _frontApp = "UnknownApp";
@@ -43,10 +45,13 @@ static void StartEnglishWord(bool valid) { _enCount = 0; _enValid = valid; _enAf
 static void ResetEnglishWord(bool valid) { _enAfterDouble = false; _undoneCount = 0; StartEnglishWord(valid); _enPrevN = 0; _enNavOffset = 0; vAutoSwitchForget(); }   // also the D51 round trip: after a click or a switch → must not bring the old word back
 
 // ---- Typing log --------------------------------------------------------------------------------
-int vTypingLogKeys = 1, vTypingLogEnabled = 0;
+int vTypingLogKeys = 0, vTypingLogEnabled = 0;   // recording the keys is opt-in, off by default like the Mac (#154)
 static std::string _tlPending; static std::mutex _tlMutex;
 static char32_t _tlWord[64]; static int _tlWordLen = 0; static int _tlWordLang = 1; static bool _tlWordTruncated = false; static bool _tlSinceAuto = false;
 static std::string _tlApp;
+// The app at this focus: its X11 class and instance name, or "" when Wayland gives none (a Wayland-only app). Such an
+// app is never excluded and follows the setting for every app; _frontApp (per-app memory) keeps the last named app.
+static std::string _appNow, _appNowName;
 static std::string utf8(const std::u32string& w) { std::string o; for (char32_t c : w) { if (c < 0x80) o += (char)c; else if (c < 0x800) { o += (char)(0xC0 | (c >> 6)); o += (char)(0x80 | (c & 0x3F)); } else if (c < 0x10000) { o += (char)(0xE0 | (c >> 12)); o += (char)(0x80 | ((c >> 6) & 0x3F)); o += (char)(0x80 | (c & 0x3F)); } else { o += (char)(0xF0 | (c >> 18)); o += (char)(0x80 | ((c >> 12) & 0x3F)); o += (char)(0x80 | ((c >> 6) & 0x3F)); o += (char)(0x80 | (c & 0x3F)); } } return o; }
 static std::string jsonEscape(const std::string& s) { std::string o; for (unsigned char c : s) { if (c == '"' || c == '\\') { o += '\\'; o += c; } else if (c < 0x20) { char b[8]; snprintf(b, sizeof b, "\\u%04x", c); o += b; } else o += c; } return o; }
 std::string typingLogPath() { return prefs::dataDir() + "/typing-log.jsonl"; }
@@ -64,6 +69,7 @@ void flushTypingLog() {
 void clearTypingLog() { { std::lock_guard<std::mutex> g(_tlMutex); _tlPending.clear(); } std::string p = typingLogPath(); ::remove(p.c_str()); ::remove((p.substr(0, p.size() - 6) + ".1.jsonl").c_str()); }
 static bool TLKeysAllowed() {
     static const char* excluded[] = { "1password", "bitwarden", "keepassxc", "keepass", "enpass", "nordpass", "gnome-terminal", "gnome-terminal-server", "konsole", "xterm", "alacritty", "kitty", "wezterm", "tilix", "terminator", "ptyxis", "org.gnome.ptyxis", "foot" };
+    if (_appNow.empty()) return false;   // a Wayland-only app: no class to check (it may be a terminal or a password manager)
     std::string app = _tlApp; std::transform(app.begin(), app.end(), app.begin(), ::tolower);
     for (auto e : excluded) if (app == e) return false;
     return vTypingLogKeys != 0;
@@ -107,11 +113,22 @@ static void TLManual(const char* via, int to) { TLEndWord("switch"); bool afterA
 static void TLUndo() { TLEndWord("undo"); _tlSinceAuto = false; TLCount("undo"); TLWrite(std::string("\"e\":\"undo\",\"via\":\"backspace\",\"to\":\"") + TLLang(_autoFixUndo.language) + "\""); }
 static void TLContext(int to) { TLEndWord("context"); TLCount("context"); TLWrite(std::string("\"e\":\"context\",\"to\":\"") + TLLang(to) + "\""); }
 
+// ---- Excluded apps and auto switch per app (the Mac's ExcludedApps / AutoSwitchPerApp, AppList.h) ----------------
+static std::vector<std::string> _excludedApps; static bool _frontExcluded = false;
+static int AutoSwitchGlobal() { return prefs::getInt("AutoSwitchByTyping", 1) ? 1 : 0; }
+static int _appAuto = 1;   // auto switch for the app at this focus: read once per focus/settings change, not per key
+static int AutoSwitchForApp() { int c = apps::autoSwitchChoice(_appNow); _appAuto = c >= 0 ? c : AutoSwitchGlobal(); return _appAuto; }
+static void UpdateFrontExcluded() { _frontExcluded = apps::isExcluded(_excludedApps, _appNow, _appNowName); }
+bool frontExcluded() { return _frontExcluded; }
+std::string appNow() { return _appNow; }
+int autoSwitchForFrontApp() { return _appAuto; }
+
 // ---- Per-app memory ----------------------------------------------------------------------------
 std::string frontApp() { return _frontApp; }
 static void saveSmartSwitchKeyData() { getSmartSwitchKeySaveData(savedSmartSwitchKeyData); prefs::setBinary("smartSwitchKey", savedSmartSwitchKeyData.data(), savedSmartSwitchKeyData.size()); }
 static void VKLanguageChanged(bool rememberForContext) {
-    if (rememberForContext && vUseSmartSwitchKey) { setAppInputMethodStatus(_frontApp, vLanguage); saveSmartSwitchKeyData(); }
+    // no language memory inside an excluded app (it would apply after un-excluding it)
+    if (rememberForContext && vUseSmartSwitchKey && !_frontExcluded) { setAppInputMethodStatus(_frontApp, vLanguage); saveSmartSwitchKeyData(); }
     prefs::setInt("InputMethod", vLanguage);
     if (_observer) _observer(vLanguage);
 }
@@ -122,13 +139,24 @@ static void ApplySmartSwitch() {
         else saveSmartSwitchKeyData();
     }
 }
-void focusChanged(const std::string& app) {
+static long long nowMs(); static bool AutoSwitchPaused();
+void focusChanged(const std::string& app, const std::string& name) {
     if (!app.empty()) _frontApp = app;
+    _appNow = app; _appNowName = name;
+    UpdateFrontExcluded();
+    int appAuto = AutoSwitchForApp(); if (!AutoSwitchPaused()) vAutoSwitchByTyping = appAuto;   // auto switch can differ per app
     ResetEnglishWord(true); _autoFixUndo.active = false;
-    _flag &= F_CAPS; _lastFlag = 0; _modifierChordUsed = false;   // after Alt+Tab the modifier releases went to the other app
+    _flag &= F_CAPS; _lastFlag = 0; _modifierChordUsed = false; _emojiHeld = false;   // after Alt+Tab the modifier releases went to the other app
     TLEndWord("app"); _tlApp = _frontApp;
-    if (vUseSmartSwitchKey) ApplySmartSwitch();
+    if (vUseSmartSwitchKey && !_frontExcluded) ApplySmartSwitch();   // no language memory inside an excluded app
     startNewSession();
+}
+/// Auto switch on or off for the app in front only (the menu's "Tự chuyển ở <app>").
+void setAutoSwitchForFrontApp(bool on) {
+    if (_appNow.empty()) return;
+    apps::setAutoSwitchChoice(_appNow, on ? 1 : 0, AutoSwitchGlobal());
+    int appAuto = AutoSwitchForApp(); if (!AutoSwitchPaused()) vAutoSwitchByTyping = appAuto;
+    StartEnglishWord(false);   // the word being typed now wasn't followed from its start
 }
 
 // ---- Pause auto switch after a manual switch (D21) ------------------------------------------------
@@ -136,7 +164,7 @@ static long long nowMs() { struct timeval tv; gettimeofday(&tv, nullptr); return
 static long long _autoPauseUntil = 0;
 static bool AutoSwitchPaused() { return nowMs() < _autoPauseUntil; }
 static void PauseAutoSwitchAfterManual() { if (prefs::has("PauseAutoAfterManual") && !prefs::getInt("PauseAutoAfterManual", 1)) return; _autoPauseUntil = nowMs() + 5000; vAutoSwitchByTyping = 0; }
-static void checkPauseExpired() { if (_autoPauseUntil && !AutoSwitchPaused()) { _autoPauseUntil = 0; vAutoSwitchByTyping = prefs::getInt("AutoSwitchByTyping", 1); StartEnglishWord(false); } }
+static void checkPauseExpired() { if (_autoPauseUntil && !AutoSwitchPaused()) { _autoPauseUntil = 0; vAutoSwitchByTyping = AutoSwitchForApp(); StartEnglishWord(false); } }
 
 static time_t _settingsMtime = 0; static long _settingsMtimeNs = 0;
 void pollSettingsFile() {
@@ -166,9 +194,12 @@ void reloadSettings() {
     vRestoreIfWrongSpelling = prefs::getInt("RestoreIfInvalidWord", 1);
     vUseModernOrthography = prefs::getInt("ModernOrthography", 1);
     vTelexStyle = prefs::getInt("TelexStyle", 0);   // D56: Telex / Simple Telex 1 / 2
+    vTeencode = prefs::getInt("Teencode", 1);   // D53: zui zẻ, zậy, gòy, thík
     vUseSmartSwitchKey = prefs::getInt("UseSmartSwitchKey", 1);
-    vAutoSwitchByTyping = AutoSwitchPaused() ? 0 : prefs::getInt("AutoSwitchByTyping", 1);
-    vTypingLogKeys = prefs::getInt("TypingLogKeys", 1);
+    bool wasExcluded = _frontExcluded; _excludedApps = apps::excluded(); UpdateFrontExcluded();
+    if (pData && wasExcluded != _frontExcluded) resetTyping();   // the keys typed while excluded never reached the word
+    int appAuto = AutoSwitchForApp(); vAutoSwitchByTyping = AutoSwitchPaused() ? 0 : appAuto;
+    vTypingLogKeys = prefs::getInt("TypingLogKeys", 0);
     vTypingLogEnabled = prefs::getInt("TypingLogEnabled", 0);
     int hotkey = prefs::getInt("SwitchKeyStatus", 0);
     vSwitchKeyStatus = hotkey ? hotkey : 0x7A000206;   // default Alt+Z
@@ -215,7 +246,7 @@ void toggleLanguage(const char* via) {
     VKLanguageChanged(true); startNewSession();
 }
 void setLanguageByUser(int lang) { if (vLanguage == lang) return; PauseAutoSwitchAfterManual(); _autoFixUndo.active = false; ResetEnglishWord(true); vLanguage = lang; TLManual("menu", vLanguage); VKLanguageChanged(true); startNewSession(); }
-void setLanguageQuiet(int lang) { _autoFixUndo.active = false; ResetEnglishWord(true); _autoPauseUntil = 0; vAutoSwitchByTyping = prefs::getInt("AutoSwitchByTyping", 1); vLanguage = lang ? 1 : 0; VKLanguageChanged(false); startNewSession(); }
+void setLanguageQuiet(int lang) { _autoFixUndo.active = false; ResetEnglishWord(true); _autoPauseUntil = 0; vAutoSwitchByTyping = AutoSwitchForApp(); vLanguage = lang ? 1 : 0; VKLanguageChanged(false); startNewSession(); }
 int language() { return vLanguage; }
 void setLanguageObserver(std::function<void(int)> f) { _observer = f; }
 
@@ -328,14 +359,19 @@ bool modifier(unsigned bit, bool down) {
 }
 static void cancelModifierHotkey() { _lastFlag = 0; if (_flag & (F_SHIFT | F_CONTROL | F_ALT | F_WIN)) _modifierChordUsed = true; }
 void otherKeyDown() { cancelModifierHotkey(); _hotkeyHeld = false; }   // Ctrl+Shift+F5: releasing Ctrl+Shift afterwards isn't the hotkey
-void keyUp(Uint16 key) { if (key == GET_SWITCH_KEY(vSwitchKeyStatus)) _hotkeyHeld = false; }
+void keyUp(Uint16 key) { if (key == GET_SWITCH_KEY(vSwitchKeyStatus)) _hotkeyHeld = false; if (vEmojiHotkey && key == GET_SWITCH_KEY(vEmojiHotkey)) _emojiHeld = false; }
 bool keyDown(Uint16 key, bool shift, unsigned flags) {
     checkPauseExpired();
     _flag = (flags & ~(unsigned)F_SHIFT) | (shift ? F_SHIFT : 0);
     _keycode = key;
-    // emoji picker hotkey: a key with exactly these modifiers
-    if (vEmojiHotkey && GET_SWITCH_KEY(vEmojiHotkey) == _keycode && HAS_CONTROL(vEmojiHotkey) == GET_BOOL(_flag & F_CONTROL) && HAS_OPTION(vEmojiHotkey) == GET_BOOL(_flag & F_ALT) &&
-        HAS_COMMAND(vEmojiHotkey) == GET_BOOL(_flag & F_WIN) && HAS_SHIFT(vEmojiHotkey) == GET_BOOL(_flag & F_SHIFT)) { cancelModifierHotkey(); if (_out.openEmoji) _out.openEmoji(); return true; }
+    // emoji picker hotkey: a key with exactly these modifiers (not in an excluded app: there the key belongs to that app);
+    // held, it opens the picker once (IBus has no repeat flag: a press before the key's release is the auto-repeat)
+    if (vEmojiHotkey && !_frontExcluded && GET_SWITCH_KEY(vEmojiHotkey) == _keycode && HAS_CONTROL(vEmojiHotkey) == GET_BOOL(_flag & F_CONTROL) && HAS_OPTION(vEmojiHotkey) == GET_BOOL(_flag & F_ALT) &&
+        HAS_COMMAND(vEmojiHotkey) == GET_BOOL(_flag & F_WIN) && HAS_SHIFT(vEmojiHotkey) == GET_BOOL(_flag & F_SHIFT)) {
+        cancelModifierHotkey();
+        if (_emojiHeld) return true;
+        _emojiHeld = true; if (_out.openEmoji) _out.openEmoji(); return true;
+    }
     if (GET_SWITCH_KEY(vSwitchKeyStatus) != _keycode) otherKeyDown();
     else {
         bool repeat = _hotkeyHeld; _hotkeyHeld = true;   // any press, matched or not: Alt+Shift+Z, then Shift up, mustn't switch on a repeat (the Mac's autorepeat flag)
@@ -344,6 +380,8 @@ bool keyDown(Uint16 key, bool shift, unsigned flags) {
             toggleLanguage("hotkey"); _lastFlag = 0; return true;
         }
     }
+    // an excluded app (remote desktop...) is in front: every key goes through as typed, the switch hotkey above still works
+    if (_frontExcluded) return false;
     // Backspace right after an automatic correction (D61): the first takes only the break key and keeps the
     // correction ("được " ⌫ "," -> "được,"); a second one right after undoes it. Any other key ends that chance
     bool keepUndo = false;
@@ -356,7 +394,7 @@ bool keyDown(Uint16 key, bool shift, unsigned flags) {
     if (vLanguage == 0) return vAutoSwitchByTyping && HandleEnglishKeyForAutoSwitch();
     vAutoSwitchRequest = -1;
     vKeyHandleEvent(vKeyEvent::Keyboard, vKeyEventState::KeyDown, _keycode, (_flag & F_SHIFT) ? 1 : ((_flag & F_CAPS) ? 2 : 0), OTHER_CONTROL_KEY);
-    if (vTypingLogEnabled && getenv("VIKEY_DEBUG")) TLWrite("\"e\":\"key\",\"k\":" + std::to_string(_keycode) + ",\"flag\":" + std::to_string(_flag) + ",\"code\":" + std::to_string(pData->code) + ",\"bs\":" + std::to_string(pData->backspaceCount) + ",\"nc\":" + std::to_string(pData->newCharCount) + ",\"req\":" + std::to_string(vAutoSwitchRequest));
+    if (vTypingLogEnabled && getenv("VIKEY_DEBUG") && TLKeysAllowed()) TLWrite("\"e\":\"key\",\"k\":" + std::to_string(_keycode) + ",\"flag\":" + std::to_string(_flag) + ",\"code\":" + std::to_string(pData->code) + ",\"bs\":" + std::to_string(pData->backspaceCount) + ",\"nc\":" + std::to_string(pData->newCharCount) + ",\"req\":" + std::to_string(vAutoSwitchRequest));
     if (pData->code == vDoNothing) return false;
     if (pData->code == vWillProcess || pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
         bool autoSwitchAtBreak = vAutoSwitchRequest == 0 && !IsLetterKey(_keycode);
@@ -369,9 +407,13 @@ bool keyDown(Uint16 key, bool shift, unsigned flags) {
 }
 void resetTyping() { ResetEnglishWord(true); _autoFixUndo.active = false; startNewSession(); }
 void insertText(const std::u32string& text) { resetTyping(); if (!text.empty()) _out.text(text); }
-void click() { cancelModifierHotkey(); _hotkeyHeld = false; _autoFixUndo.active = false; _tlSinceAuto = false; TLEndWord("click"); if (vTypingLogEnabled) TLWrite("\"e\":\"reset\""); if (vLanguage == 0) ResetEnglishWord(true); else vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0); }
+void click() { cancelModifierHotkey(); _hotkeyHeld = false; _emojiHeld = false; _autoFixUndo.active = false; _tlSinceAuto = false; TLEndWord("click"); if (vTypingLogEnabled) TLWrite("\"e\":\"reset\""); if (vLanguage == 0) ResetEnglishWord(true); else vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0); }
 void init(Output out) {
     _out = out;
+    // an emoji hotkey saved before the recorder's rules (no Ctrl/Alt/Super, e.g. Shift+E, or the switch hotkey's keys)
+    // would eat typing or the switch: cleared, so the settings ask for a new one (the Mac does this at launch)
+    int ek = prefs::getInt("EmojiHotkey", 0), sk = prefs::getInt("SwitchKeyStatus", 0); if (!sk) sk = 0x7A000206;
+    if (ek && (!(ek & 0x700) || (ek & 0xFFF) == (sk & 0xFFF))) prefs::setInt("EmojiHotkey", 0);
     pData = (vKeyHookState*)vKeyInit();
     reloadSettings();
     std::vector<unsigned char> data = prefs::getBinary("smartSwitchKey");

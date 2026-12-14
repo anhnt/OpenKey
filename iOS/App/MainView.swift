@@ -23,6 +23,8 @@ struct MainView: View {
     /// The secret debug menu: five taps on the version (Tony, 2026-11-07).
     @AppStorage("debugMenu") private var debugMenu = false
     @State private var versionTaps = 0
+    @State private var formWidth: CGFloat = 0
+    @FocusState private var sampleFocused: Bool
     @State private var debugSent: String?
     @Environment(\.scenePhase) private var phase
 
@@ -52,6 +54,7 @@ struct MainView: View {
                 Section("Thử bàn phím") {
                     TextField("Chạm vào đây, chọn Vikey bằng 🌐 rồi gõ", text: $sample, axis: .vertical)
                         .lineLimit(2...5)
+                        .focused($sampleFocused)
                         .onChange(of: sample) { _, t in
                             #if DEBUG
                             // simulator tests read what was typed from here
@@ -107,12 +110,19 @@ struct MainView: View {
                     Text("Vikey được thiết kế và phát triển bởi Tony Dinh, dựa trên dự án mã nguồn mở OpenKey của Tuyen Mai. Mã nguồn mở theo giấy phép GPL-3.0.")
                 }
             }
+            // on a wide window (the open iPhone Duo, a phone on its side) the settings keep a readable column
+            .contentMargins(formWidth > 640 ? .horizontal : [], (formWidth - 640) / 2, for: .scrollContent)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { formWidth = $0 }
             .navigationTitle("Vikey")
             .toolbar(.hidden, for: .navigationBar)
             .tint(Color.brand)   // one accent color (design/BRAND.md)
         }
         .onChange(of: phase) { _, p in if p == .active { added = KeyboardStatus.isAdded; logText = KBLog.read(); launchText = LaunchLog.read() } }
-        .onAppear { logText = KBLog.read(); launchText = LaunchLog.read() }
+        .onAppear {
+            logText = KBLog.read(); launchText = LaunchLog.read()
+            // simulator checks: -FocusSample opens the keyboard on the sample field
+            if ProcessInfo.processInfo.arguments.contains("-FocusSample") { sampleFocused = true }
+        }
         // the keyboard moves its lines while it's up, also over this app's own sample field
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
             logText = KBLog.read(); launchText = LaunchLog.read()
@@ -122,7 +132,7 @@ struct MainView: View {
 }
 
 extension MainView {
-    /// The secret debug menu: the keyboard's nudges, shown the next time the keyboard opens.
+    /// The secret debug menu: the keyboard's nudge, shown the next time the keyboard opens.
     var debugSection: some View {
         Section {
             Toggle(isOn: $diagnostics) { Tip("Hiện thông số", "Phía trên các phím hiện thời gian xử lý mỗi lần chạm, số lần rung và số lần chạm iOS gửi tới, và ghi vào nhật ký. Nhật ký không chứa chữ bạn gõ, chỉ có thời gian và loại phím (chữ, dấu cách, xoá…). Cần Truy cập đầy đủ để bàn phím ghi được nhật ký.") }
@@ -135,11 +145,10 @@ extension MainView {
             }
             launchLogRows
             Button { sendNudge("review") } label: { Label("Hiện lời mời đánh giá", systemImage: "star") }
-            Button { sendNudge("bug") } label: { Label("Hiện lời mời góp ý", systemImage: "ladybug") }
             Button("Mở bảng đánh giá của Apple") { ReviewPrompt.request() }
             Button("Ẩn menu này", role: .destructive) { withAnimation { debugMenu = false } }
         } header: { Text("Menu ẩn") } footer: {
-            Text(debugSent.map { "Mở bàn phím Vikey: lời mời \($0 == "review" ? "đánh giá" : "góp ý") hiện sau khi logo chạy xong." } ?? "Chạm 5 lần vào Phiên bản để ẩn hoặc hiện menu này.")
+            Text(debugSent != nil ? "Mở bàn phím Vikey: lời mời đánh giá hiện sau khi logo chạy xong." : "Chạm 5 lần vào Phiên bản để ẩn hoặc hiện menu này.")
         }
     }
 

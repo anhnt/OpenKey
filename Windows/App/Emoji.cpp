@@ -4,6 +4,7 @@
 #include "Emoji.h"
 #include "Core.h"
 #include "Prefs.h"
+#include "EmojiUsage.h"
 #include "KeyMap.h"
 #include "resource.h"
 #include <d2d1.h>
@@ -241,27 +242,24 @@ static std::vector<int> search(const std::wstring& raw, int limit) {
     std::vector<int> out; for (auto& s : scored) { if ((int)out.size() >= limit) break; out.push_back(s.i); } return out;
 }
 
-// ---- usage (EmojiUsage): each pick adds 1, older scores fade; stored as "emoji\tscore\n" lines ------------
-static const wchar_t* STARTER[] = {L"😂", L"❤️", L"🥰", L"😍", L"😭", L"👍", L"🙏", L"😊", L"🔥", L"😘", L"🤣", L"🥺", L"😅", L"🎉", L"💕", L"😁", L"🙂", L"😉",
-                                   L"🤔", L"👏", L"😎", L"💪", L"✨", L"😢", L"🙌", L"💯", L"😆", L"🤗", L"😴", L"👌"};
-static std::map<std::wstring, double> usageRead() {
-    std::map<std::wstring, double> m; std::wstring s = prefs::getString(L"EmojiUsage", L"");
-    for (auto& line : splitWords(s, L'\n')) { size_t t = line.find(L'\t'); if (t != std::wstring::npos) m[line.substr(0, t)] = _wtof(line.substr(t + 1).c_str()); }
-    return m;
+// ---- usage (EmojiUsage.h): Frequently Used ranked like Apple's keyboard (D68), the same rule as the Mac panel ----------
+// Saved in "EmojiRecents". The fading scores before D68 ("EmojiUsage": "emoji\tscore" lines) start the list once.
+static emoji_usage::State usageLoad() {
+    emoji_usage::State s;
+    if (emoji_usage::State::decode(prefs::getString(L"EmojiRecents", L""), s)) return s;
+    std::map<std::wstring, double> old;
+    for (auto& line : splitWords(prefs::getString(L"EmojiUsage", L""), L'\n')) { size_t t = line.find(L'\t'); if (t != std::wstring::npos) old[line.substr(0, t)] = _wtof(line.substr(t + 1).c_str()); }
+    if (old.empty()) return s;
+    s = emoji_usage::State::fromLegacyScores(old);
+    prefs::setString(L"EmojiRecents", s.encode());
+    return s;
 }
 static void usageRecord(const std::wstring& ch) {
-    auto m = usageRead(); for (auto& kv : m) kv.second *= 0.97; m[ch] += 1;
-    if (m.size() > 80) { std::vector<std::pair<double, std::wstring>> v; for (auto& kv : m) v.push_back({kv.second, kv.first}); std::sort(v.begin(), v.end()); for (size_t i = 0; i < m.size() - 80; i++) m.erase(v[i].second); }
-    std::wstring s; for (auto& kv : m) { wchar_t b[32]; swprintf_s(b, L"%.4f", kv.second); s += kv.first + L"\t" + b + L"\n"; }
-    prefs::setString(L"EmojiUsage", s);
+    emoji_usage::State s = usageLoad();
+    s.pick(ch);
+    prefs::setString(L"EmojiRecents", s.encode());
 }
-static std::vector<std::wstring> usageFrequent(int n) {
-    auto m = usageRead(); std::vector<std::pair<std::wstring, double>> v(m.begin(), m.end());
-    std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second != b.second ? a.second > b.second : a.first < b.first; });
-    std::vector<std::wstring> list; for (auto& kv : v) list.push_back(kv.first);
-    for (auto s : STARTER) if ((int)list.size() < n && std::find(list.begin(), list.end(), s) == list.end()) list.push_back(s);
-    if ((int)list.size() > n) list.resize(n); return list;
-}
+static std::vector<std::wstring> usageFrequent(int n) { return usageLoad().frequent(n); }
 
 // ---- model (EmojiPickerModel) --------------------------------------------------------------------
 static const int COLS = 9; static const float CELL = 44, WIDTH = COLS * CELL + 24, HEIGHT = 404;

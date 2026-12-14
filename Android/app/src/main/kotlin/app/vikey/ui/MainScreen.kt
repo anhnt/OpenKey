@@ -14,6 +14,8 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -62,6 +64,10 @@ fun MainScreen(onReviewOnboarding: () -> Unit, onAcknowledgements: () -> Unit) {
     var selected by remember { mutableStateOf(KeyboardStatus.isSelected(ctx)) }
     var sample by remember { mutableStateOf("") }
     var logText by remember { mutableStateOf(KBLog.read(ctx)) }
+    /** The hidden menu: five taps on the version (Tony, 2026-11-07, as on iOS). */
+    var debugMenu by remember { mutableStateOf(prefs.getBoolean("debugMenu", false)) }
+    var versionTaps by remember { mutableStateOf(0) }
+    var debugSent by remember { mutableStateOf<String?>(null) }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) { added = KeyboardStatus.isAdded(ctx); selected = KeyboardStatus.isSelected(ctx); logText = KBLog.read(ctx) } }
@@ -73,6 +79,13 @@ fun MainScreen(onReviewOnboarding: () -> Unit, onAcknowledgements: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 16.dp)) {
                 Image(painterResource(R.drawable.logo), null, Modifier.size(40.dp).clip(RoundedCornerShape(9.dp)))
                 Spacer(Modifier.width(12.dp)); Wordmark(32.sp)
+                Spacer(Modifier.weight(1f))
+                // send feedback, top right of the header (Tony picked the capsule with text on iOS)
+                Row(Modifier.clip(RoundedCornerShape(50)).background(brand.copy(alpha = 0.12f)).clickable { openFeedback(ctx) }.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Forum, null, Modifier.size(18.dp), tint = brand); Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.feedback_short), color = brand, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         }
         if (!added || !selected) item {
@@ -152,10 +165,10 @@ fun MainScreen(onReviewOnboarding: () -> Unit, onAcknowledgements: () -> Unit) {
             }
             Spacer(Modifier.height(16.dp))
         }
-        item {
-            SectionTitle(stringResource(R.string.sec_debug))
+        if (debugMenu) item {
+            SectionTitle(stringResource(R.string.sec_hidden))
             Card {
-                ToggleRow(R.string.diagnostics, R.string.diagnostics_tip, diagnostics, last = !diagnostics) { diagnostics = it; save(Settings.DIAGNOSTICS, it) }
+                ToggleRow(R.string.diagnostics, R.string.diagnostics_tip, diagnostics) { diagnostics = it; save(Settings.DIAGNOSTICS, it) }
                 if (diagnostics) {
                     LinkRow(stringResource(R.string.send_log), icon = { Icon(Icons.Outlined.Share, null, tint = brand) }) {
                         val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "Vikey keyboard log").putExtra(Intent.EXTRA_TEXT, logText.ifEmpty { ctx.getString(R.string.log_empty_share) })
@@ -164,8 +177,16 @@ fun MainScreen(onReviewOnboarding: () -> Unit, onAcknowledgements: () -> Unit) {
                     LinkRow(stringResource(R.string.clear_log), color = MaterialTheme.colorScheme.error) { KBLog.clear(ctx); logText = "" }
                     Text(if (logText.isEmpty()) stringResource(R.string.log_empty) else stringResource(R.string.log_lines, logText.lines().count { it.isNotEmpty() }),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+                    HorizontalDivider(Modifier.padding(start = 16.dp))
+                }
+                // the keyboard's nudges, shown the next time the keyboard opens (after the mark's intro)
+                fun sendNudge(k: String) { prefs.edit().putString(Settings.DEBUG_NUDGE, "$k:${System.currentTimeMillis() / 1000.0}").apply(); debugSent = k }
+                LinkRow(stringResource(R.string.show_review_nudge), icon = { Icon(Icons.Outlined.StarOutline, null, tint = brand) }) { sendNudge("review") }
+                Row(Modifier.fillMaxWidth().clickable { debugMenu = false; prefs.edit().putBoolean("debugMenu", false).apply() }.padding(16.dp)) {
+                    Text(stringResource(R.string.hide_menu), color = MaterialTheme.colorScheme.error)
                 }
             }
+            Footer(debugSent?.let { stringResource(R.string.nudge_sent_review) } ?: stringResource(R.string.hidden_menu_footer))
             Spacer(Modifier.height(16.dp))
         }
         item {
@@ -180,16 +201,25 @@ fun MainScreen(onReviewOnboarding: () -> Unit, onAcknowledgements: () -> Unit) {
                 }
                 LinkRow(stringResource(R.string.review_onboarding), onClick = onReviewOnboarding)
                 LinkRow(stringResource(R.string.acknowledgements), onClick = onAcknowledgements)
-                LinkRow(stringResource(R.string.send_feedback)) {   // vikey.app/feedback (English page when the app is in English), like iOS
-                    val en = ctx.getString(R.string.lang_code) != "vi"
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://vikey.app${if (en) "/en" else ""}/feedback?platform=android&v=${BuildConfig.VERSION_NAME}")))
-                }
+                LinkRow(stringResource(R.string.send_feedback)) { openFeedback(ctx) }
                 LinkRow("vikey.app") { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://vikey.app"))) }
-                Row(Modifier.fillMaxWidth().padding(16.dp)) { Text(stringResource(R.string.version), Modifier.weight(1f)); Text(BuildConfig.VERSION_NAME, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                // version (build), like iOS; five taps show or hide the hidden menu
+                Row(Modifier.fillMaxWidth().clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {
+                    versionTaps++
+                    if (versionTaps >= 5) { versionTaps = 0; debugMenu = !debugMenu; prefs.edit().putBoolean("debugMenu", debugMenu).apply(); if (debugMenu) logText = KBLog.read(ctx) }
+                }.padding(16.dp)) {
+                    Text(stringResource(R.string.version), Modifier.weight(1f)); Text("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Footer(stringResource(R.string.footer))
         }
     }
+}
+
+/** vikey.app/feedback (English page when the app is in English) with the platform and version, like iOS. */
+private fun openFeedback(ctx: android.content.Context) {
+    val en = ctx.getString(R.string.lang_code) != "vi"
+    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://vikey.app${if (en) "/en" else ""}/feedback?platform=android&v=${BuildConfig.VERSION_NAME}")))
 }
 
 /** The language the app shows, in that language ("Tiếng Việt", "English"), like the iOS row: the strings resolve to

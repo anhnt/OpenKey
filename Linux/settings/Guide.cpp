@@ -153,7 +153,9 @@ GtkWidget* hotkeyPage() {
     gtk_box_append(GTK_BOX(b), label("Phím chuyển Anh/Việt", "title-2"));
     gtk_box_append(GTK_BOX(b), label("Vikey tự chuyển khi bạn gõ lẫn tiếng Anh. Khi muốn tự chuyển, bấm phím tắt này. Bấm vào ô để đổi phím.", "dim-label"));
     GtkWidget* h = hbox(12);
-    G.hotkeyRec = recorderNew([] { return currentHotkey(); }, [](int k) { prefs::setInt("SwitchKeyStatus", k | (currentHotkey() & 0x8000)); refresh(); }, true, false);
+    G.hotkeyRec = recorderNew([] { return currentHotkey(); }, [](int k) {
+        if (prefs::getInt("EmojiPicker", 0) && sameKeys(k, prefs::getInt("EmojiHotkey", 0))) return;   // already the emoji picker's (only while it's on)
+        prefs::setInt("SwitchKeyStatus", k | (currentHotkey() & 0x8000)); refresh(); }, true, false);
     G.typingNow = label("", "dim-label", false);
     gtk_box_append(GTK_BOX(h), G.hotkeyRec); gtk_box_append(GTK_BOX(h), G.typingNow); gtk_box_append(GTK_BOX(b), h);
     GtkWidget* s = hbox(12); GtkWidget* l = label("Âm báo khi chuyển", nullptr, false); gtk_widget_set_hexpand(l, TRUE);
@@ -169,10 +171,10 @@ GtkWidget* emojiPage() {
     gtk_box_append(GTK_BOX(b), label("Bấm một phím tắt để mở bảng emoji ở giữa màn hình. Tìm bằng tiếng Việt hay tiếng Anh đều được: \"ngựa\" hay \"horse\" đều ra 🐴.", "dim-label"));
     GtkWidget* s = hbox(12); GtkWidget* l = label("Bật bảng emoji", nullptr, false); gtk_widget_set_hexpand(l, TRUE);
     G.emojiSw = gtk_switch_new(); gtk_widget_set_valign(G.emojiSw, GTK_ALIGN_CENTER); gtk_switch_set_active(GTK_SWITCH(G.emojiSw), prefs::getInt("EmojiPicker", 0) != 0);
-    g_signal_connect(G.emojiSw, "state-set", G_CALLBACK(+[](GtkSwitch* sw, gboolean on, gpointer) -> gboolean { prefs::setInt("EmojiPicker", on ? 1 : 0); gtk_switch_set_state(sw, on); refresh(); return TRUE; }), nullptr);
+    g_signal_connect(G.emojiSw, "state-set", G_CALLBACK(+[](GtkSwitch* sw, gboolean on, gpointer) -> gboolean { setEmojiPicker(on); gtk_switch_set_state(sw, on); refresh(); return TRUE; }), nullptr);   // a collision left from before: record it again
     gtk_box_append(GTK_BOX(s), l); gtk_box_append(GTK_BOX(s), G.emojiSw); gtk_box_append(GTK_BOX(b), s);
     G.emojiBox = hbox(12); gtk_box_append(GTK_BOX(G.emojiBox), label("Phím mở bảng emoji", nullptr, false));
-    G.emojiRec = recorderNew([] { return prefs::getInt("EmojiHotkey", 0); }, [](int k) { if (k == (currentHotkey() & ~0x8000)) return; prefs::setInt("EmojiHotkey", k & ~0x8000); refresh(); }, false, true);
+    G.emojiRec = recorderNew([] { return prefs::getInt("EmojiHotkey", 0); }, [](int k) { if (sameKeys(k, currentHotkey())) return; prefs::setInt("EmojiHotkey", k & ~0x8000); refresh(); }, false, true);
     gtk_box_append(GTK_BOX(G.emojiBox), G.emojiRec); gtk_box_append(GTK_BOX(b), G.emojiBox);
     G.emojiHint = label("Bấm một phím kèm Ctrl, Alt hoặc Super, ví dụ Ctrl+Alt+E.", "dim-label"); gtk_box_append(GTK_BOX(b), G.emojiHint);
     return b;

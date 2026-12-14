@@ -1,11 +1,11 @@
 import UIKit
 
 /// A nudge in the empty suggestion strip (Tony, 2026-11-07): a few words, then an action button,
-/// and an ✕. "Thích Vikey? [★ Gửi đánh giá]" invites a review; "Gặp lỗi? [Gửi góp ý]" a bug report.
+/// and an ✕. "Thích Vikey? [★ Gửi đánh giá]" invites a review (the bug report's "Gặp lỗi?" went, 2026-12-13).
 /// It opens like the corner mark: the capsule springs out, the button's symbol pops in with a turn,
 /// the words rise one after another; ✕ folds it back the way the mark folds into VI / EN.
 final class NudgeView: UIView {
-    enum Kind: String { case review, bug }
+    enum Kind: String { case review }
 
     var onAction: (() -> Void)?
     var onClose: (() -> Void)?
@@ -30,7 +30,6 @@ final class NudgeView: UIView {
         let en = (Bundle.main.preferredLocalizations.first ?? "vi") != "vi"
         switch k {
         case .review: return en ? ("Like Vikey?", "Rate it", "star.fill") : ("Thích Vikey?", "Gửi đánh giá", "star.fill")
-        case .bug: return en ? ("Found a bug?", "Send feedback", "ladybug.fill") : ("Gặp lỗi?", "Gửi góp ý", "ladybug.fill")
         }
     }
 
