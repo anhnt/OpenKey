@@ -1443,6 +1443,7 @@ static CFRunLoopSourceRef _runLoopSource = NULL;
 static CFMachPortRef _clickTap = NULL;
 static CFRunLoopSourceRef _clickSource = NULL;
 static NSTimer* _watchdog = nil;
+static BOOL _restartPending = NO;   // the watchdog found a dead tap and keeps restarting it
 
 static void StopTap(CFMachPortRef* tap, CFRunLoopSourceRef* source) {
     if (*source) {
@@ -1482,24 +1483,31 @@ static void StopTap(CFMachPortRef* tap, CFRunLoopSourceRef* source) {
     // no listen-only tap (macOS refused it): clicks go through the keyboard tap, as before
     CGEventMask mask = (1 << kCGEventKeyDown) | (1 << kCGEventKeyUp) | (1 << kCGEventFlagsChanged) | (_clickTap ? 0 : clicks);
     _eventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, VikeyEventCallback, NULL);
-    if (!_eventTap) { [self stop]; return NO; }
+    if (!_eventTap) { StopTap(&_clickTap, &_clickSource); return NO; }
     _runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, _eventTap, 0);
     CFRunLoopAddSource(CFRunLoopGetMain(), _runLoopSource, kCFRunLoopCommonModes);
     CGEventTapEnable(_eventTap, true);
     // Safety net: if macOS ever leaves a tap off (missed disable event, dead port), bring it back within 2 s.
     if (!_watchdog) {
         _watchdog = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer* t) {
-            if (!_eventTap) return;
-            if (!CFMachPortIsValid(_eventTap) || (_clickTap && !CFMachPortIsValid(_clickTap))) {
-                [VikeyCore stop]; [VikeyCore start]; [VikeyCore resetTyping]; return;
+            if (!_restartPending) {
+                if (!_eventTap) return;
+                if (CFMachPortIsValid(_eventTap) && (!_clickTap || CFMachPortIsValid(_clickTap))) {
+                    if (!CGEventTapIsEnabled(_eventTap) || (_clickTap && !CGEventTapIsEnabled(_clickTap))) [VikeyCore reenableEventTap];
+                    return;
+                }
+                [VikeyCore stop];
+                _restartPending = YES;
             }
-            if (!CGEventTapIsEnabled(_eventTap) || (_clickTap && !CGEventTapIsEnabled(_clickTap))) [VikeyCore reenableEventTap];
+            // a dead tap: try again every 2 s until it comes back (an intentional stop cancels this)
+            if ([VikeyCore start]) { _restartPending = NO; [VikeyCore resetTyping]; }
         }];
     }
     return YES;
 }
 
 + (void)stop {
+    _restartPending = NO;
     StopTap(&_eventTap, &_runLoopSource);
     StopTap(&_clickTap, &_clickSource);
 }
