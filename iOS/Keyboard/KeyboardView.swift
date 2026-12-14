@@ -115,6 +115,7 @@ final class KeyboardView: UIView {
     private var keys: [(def: KeyDef, view: KeyCap)] = []
     private var touch: UITouch?                 // the touch that owns the current key
     private var touchKey: KeyCap?
+    private var touchUnder: KeyKind?            // diagnostics: the key under the finger when it came down
     private var touchStart: CGPoint = .zero
     private var slideFromLayer = false         // 123 pressed and slid onto a symbol: back to letters after
     private let popup = KeyPopup()
@@ -593,7 +594,7 @@ final class KeyboardView: UIView {
             // may change the layer (a symbol after a slide off 123 goes back to ABC): the new touch is on those keys
             if let prev = touch, let pk = touchKey { finish(prev, on: pk) }
             let hit = key(at: p)
-            if Diag.on { Diag.noteTouch(p, under: cap(at: p).flatMap { kind(of: $0) }, typed: hit?.kind) }
+            if Diag.on { touchUnder = cap(at: p).flatMap { kind(of: $0) }; Diag.noteTouch(p, under: touchUnder, typed: hit?.kind) }
             guard let (c, k) = hit else { continue }
             touch = t; touchKey = c; touchStart = p; slideFromLayer = false
             press(c, late: CACurrentMediaTime() - t.timestamp > 0.05)
@@ -674,6 +675,7 @@ final class KeyboardView: UIView {
             case .backspace, .shift, .layer: break   // handled on touch-down
             default:
                 lastTapPoint = touchStart
+                if Diag.on { Diag.noteTouch(touchStart, under: touchUnder, typed: k) }   // a slide may have moved it
                 delegate?.keyboard(self, didTap: k)
                 if wasSlide, case .char = k { delegate?.keyboard(self, didTap: .layer(.letters)) }
             }
@@ -690,6 +692,7 @@ final class KeyboardView: UIView {
     }
 
     private func reset() {
+        Diag.lastTouch = ""   // a touch that typed nothing (shift): its note must not end up on a later edit's line
         holdTimer?.invalidate(); holdTimer = nil
         touch = nil; touchKey = nil; slideFromLayer = false
         popup.isHidden = true
