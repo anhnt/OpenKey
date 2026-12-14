@@ -272,3 +272,127 @@ final class NudgesTests: XCTestCase {
         XCTAssertEqual(m.due(), .review, "a switch long after isn't an undo")
     }
 }
+
+/// The space bar is always there (a Duo user, 2026-12-14: "sometimes the keyboard doesn't show the space bar").
+final class SpaceBarAlwaysShowsTests: XCTestCase {
+    override func tearDown() { KeyboardView.portraitWidthForTests = nil; KeyboardView.barOn = false; super.tearDown() }
+    private func space(_ kb: KeyboardView) -> CGRect? { kb.capFramesForTests.first { $0.kind == .space }?.frame }
+    /// Every key inside the view, none on another.
+    private func checkKeys(_ kb: KeyboardView, _ what: String) {
+        let frames = kb.capFramesForTests.map(\.frame)
+        for f in frames { XCTAssertTrue(kb.bounds.insetBy(dx: -0.5, dy: -0.5).contains(f), "\(what): \(f) outside \(kb.bounds)") }
+        for i in frames.indices { for j in frames.indices where j > i {
+            XCTAssertFalse(frames[i].insetBy(dx: 0.5, dy: 0.5).intersects(frames[j]), "\(what): \(frames[i]) on \(frames[j])")
+        } }
+    }
+
+    /// On the open Duo the keyboard can be a pane beside another app: the iPhone's sizes there (the Duo's took all the
+    /// bottom row's room), and below that the keys beside the space bar shrink first.
+    func testDuoFullAndPaneWidths() throws {
+        KeyboardView.portraitWidthForTests = 669
+        for W in [654.4, 480, 400, 330, 300, 260] as [CGFloat] {
+            for bar in [true, false] { for globe in [true, false] {
+                for type in [UIKeyboardType.default, .emailAddress, .webSearch, .twitter] {
+                    KeyboardView.barOn = bar
+                    let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: W, height: KeyboardView.keyboardHeight(compactHeight: false, width: W)))
+                    kb.showsGlobe = globe; kb.fieldType = type
+                    kb.layoutIfNeeded()
+                    let what = "W \(W) bar \(bar) globe \(globe) field \(type.rawValue)"
+                    let s = try XCTUnwrap(space(kb), what)
+                    XCTAssertGreaterThanOrEqual(s.width, 38.9, what)
+                    checkKeys(kb, what)
+                }
+            } }
+        }
+    }
+
+    /// The Duo opened under the keyboard and iOS kept the folded height: the rows close up, the bottom one stays.
+    func testShortHeightKeepsTheBottomRow() throws {
+        KeyboardView.portraitWidthForTests = 669
+        KeyboardView.barOn = true
+        let folded = KeyboardView.keyboardHeight(compactHeight: false, width: 466)
+        XCTAssertLessThan(folded, KeyboardView.keyboardHeight(compactHeight: false, width: 654.4))
+        let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: 654.4, height: folded))
+        kb.layoutIfNeeded()
+        let s = try XCTUnwrap(space(kb))
+        XCTAssertLessThanOrEqual(s.maxY, folded - 2)
+        XCTAssertGreaterThan(s.height, 40)
+        checkKeys(kb, "folded height, open width")
+    }
+
+    /// The keyboard's height follows its width: a pane beside another app, the Duo folding.
+    func testHeightFollowsTheWidth() {
+        KeyboardView.portraitWidthForTests = 669
+        KeyboardView.barOn = true
+        let vc = KeyboardViewController()
+        vc.proxy = CursorProxy()
+        vc.loadViewIfNeeded()
+        let height = { vc.view.constraints.first { $0.firstAttribute == .height && $0.secondItem == nil }?.constant ?? 0 }
+        vc.view.frame = CGRect(x: 0, y: 0, width: 654.4, height: 300)
+        vc.view.layoutIfNeeded()
+        vc.viewWillAppear(false)
+        XCTAssertEqual(height(), KeyboardView.keyboardHeight(compactHeight: false, width: 654.4), accuracy: 0.01)
+        vc.viewDidAppear(false)
+        for W in [330, 466, 654.4] as [CGFloat] {
+            vc.view.frame.size.width = W
+            vc.view.setNeedsLayout(); vc.view.layoutIfNeeded()
+            XCTAssertEqual(height(), KeyboardView.keyboardHeight(compactHeight: false, width: W), accuracy: 0.01, "width \(W)")
+        }
+        XCTAssertLessThan(KeyboardView.keyboardHeight(compactHeight: false, width: 330), KeyboardView.keyboardHeight(compactHeight: false, width: 654.4))
+    }
+
+    /// Open, the Duo told the keyboard the folded screen's width (Tony's screenshot, 2026-12-14: Pro Max keys
+    /// stretched across it): the keyboard's own width decides, so the Duo's sizes.
+    func testDuoSizesWhateverTheScreenSays() throws {
+        KeyboardView.portraitWidthForTests = 466
+        KeyboardView.barOn = true
+        let W: CGFloat = 654.4
+        let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: W, height: KeyboardView.keyboardHeight(compactHeight: false, width: W)))
+        kb.showsGlobe = true
+        kb.layoutIfNeeded()
+        let q = try XCTUnwrap(kb.capFramesForTests.first { $0.kind == .char("q") }?.frame)
+        XCTAssertEqual(q.height, 49.4, accuracy: 0.1); XCTAssertEqual(q.minX, 10.6, accuracy: 0.1)
+        XCTAssertEqual(kb.bounds.height - q.minY - 3 * 63.9 - 49.4, 3, accuracy: 0.1, "bottom inset")
+        checkKeys(kb, "Duo told 466")
+    }
+
+    /// Diagnostics: a touch on delete is logged with where it landed and what it typed; a letter's place never is.
+    func testTouchNoteKeepsLettersPrivate() {
+        Diag.noteTouch(CGPoint(x: 600, y: 150), under: .backspace, typed: .char("n"))
+        XCTAssertEqual(Diag.lastTouch, "at=600,150 under=delete typed=letter")
+        Diag.noteTouch(CGPoint(x: 450, y: 150), under: .char("n"), typed: .char("m"))
+        XCTAssertEqual(Diag.lastTouch, "")
+        Diag.noteTouch(CGPoint(x: 450, y: 150), under: .char("n"), typed: .backspace)
+        XCTAssertEqual(Diag.lastTouch, "under=letter typed=delete")
+        Diag.lastTouch = ""
+    }
+
+    /// iPhones keep their layouts: the same frames whatever width is passed in for them.
+    func testIPhonesUnchanged() {
+        for W in [375, 402, 440] as [CGFloat] {
+            KeyboardView.portraitWidthForTests = W
+            XCTAssertEqual(KeyboardView.keyboardHeight(compactHeight: false, width: W), KeyboardView.keyboardHeight(compactHeight: false))
+        }
+    }
+}
+
+/// Pictures of the Duo's keyboard full width, beside another app, and at the folded height, for a look.
+final class SpaceBarRenderTests: XCTestCase {
+    func testRenderDuoWidths() {
+        KeyboardView.portraitWidthForTests = 669
+        KeyboardView.barOn = true
+        defer { KeyboardView.portraitWidthForTests = nil }
+        for (name, W, H) in [("duo_full", 654.4, nil), ("duo_pane", 330, nil), ("duo_unfolding", 654.4, KeyboardView.keyboardHeight(compactHeight: false, width: 466))] as [(String, CGFloat, CGFloat?)] {
+            let kb = KeyboardView(frame: CGRect(x: 0, y: 0, width: W, height: H ?? KeyboardView.keyboardHeight(compactHeight: false, width: W)))
+            kb.showsGlobe = true
+            kb.languageShort = "VI"; kb.languageTitle = "Tiếng Việt"
+            kb.layoutIfNeeded()
+            let img = UIGraphicsImageRenderer(bounds: kb.bounds).image { ctx in
+                UIColor(red: 0.82, green: 0.83, blue: 0.86, alpha: 1).setFill(); ctx.fill(kb.bounds)
+                kb.layer.render(in: ctx.cgContext)
+            }
+            try? FileManager.default.createDirectory(atPath: "/tmp/claude-501/space", withIntermediateDirectories: true)
+            try? img.pngData()?.write(to: URL(fileURLWithPath: "/tmp/claude-501/space/\(name).png"))
+        }
+    }
+}
