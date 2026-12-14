@@ -120,6 +120,19 @@ Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built
 
 ---
 
+## 72. Keyboards in the "Nâng cao" tab: the user chooses which keyboards Vikey types on (Mac)
+
+**Status:** Proposed (pull request). Not in a build yet.
+
+**Problem.** Vikey guesses from a keyboard's language whether to stay out of the way (Japanese, Chinese, Korean...). The guess can be wrong for a keyboard the user made, and there was no way to change it.
+
+**Decision.**
+- A new "Nâng cao" (Advanced) tab holds "Loại trừ" (excluded apps, moved from its own tab) and a "Bàn phím" section (maintainer: the feature is too specific for a tab of its own). The section lists keyboards the user added, each with a switch (Vikey types on it or not). "Thêm bàn phím" adds any keyboard macOS has, custom layouts included; the minus button removes it. A keyboard not in the list keeps Vikey's own guess. The choice beats the guess, both ways (it can turn Vikey on for a keyboard it would skip).
+
+**Tests.** Mac app level, run by hand on a Mac (see the pull request). `Engine/` and the other platforms are untouched.
+
+---
+
 ## 71. The keyboard's launch log: catch iOS's launch crash on the phone (iOS)
 
 **Status:** Agreed (2026-12-02): built in 1.0.6 (70), hardened in 1.0.6 (71). Tony: "Cant you so something to collect the original error to fix the root cause?", then "I will install the version with launch log so I can give you the debug log when more future show up".
