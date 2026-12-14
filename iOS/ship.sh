@@ -14,6 +14,11 @@ echo "==> engine rule lock"
 if [ -n "${ARCHIVE:-}" ]; then
   # an unsigned archive made elsewhere, e.g. with Xcode 27 (the iOS 27.1+ SDK is what gives the app the iPhone
   # Duo's whole screen) on a Mac whose macOS runs it
+  [ -d "$ARCHIVE" ] || { echo "FAIL: no archive at $ARCHIVE"; exit 1; }
+  ARCHIVE=$(cd "$ARCHIVE" && pwd -P)   # resolved: the cleanup below must not delete it (CodeRabbit on #169)
+  case "$ARCHIVE/" in "$(pwd -P)/build/Vikey.xcarchive/"*|"$(pwd -P)/build/ship/"*)
+    echo "FAIL: ARCHIVE is inside build/Vikey.xcarchive or build/ship, which get cleaned; copy it elsewhere first"; exit 1;;
+  esac
   echo "==> unsigned archive from $ARCHIVE"
   rm -rf build/Vikey.xcarchive build/ship
   cp -R "$ARCHIVE" build/Vikey.xcarchive
